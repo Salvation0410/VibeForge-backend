@@ -19,6 +19,7 @@ from ai_service.orchestration.subgraphs.schemas import RepairState
 from ai_service.orchestration.repair_diagnostics import save_repair_failure
 from ai_service.models.input_review import InputReviewError
 from ai_service.models.vue_plan_diagnostics import plan_rejection_snapshot
+from ai_service.orchestration.vue_repair_feedback import repair_plan_feedback
 from ai_service.orchestration.vue_repair_workset import (
     RepairPlanError, repair_work_payload, prepare_work_turn, record_work_result, finish_work_batch, require_write_after_reads,
 )
@@ -212,18 +213,8 @@ def create_vue_loop_nodes(
                 if retries >= 2:
                     raise
                 loop.update(format_retries=retries + 1, next_step="model_turn", turn={}, plan_rejection=diagnostic)
-                # 活动计划持续生效，定向反馈避免把“返回计划”误读为每轮必须重新规划。
-                context["repairPlanFeedback"] = (
-                    "上一轮整批未执行，当前活动计划尚无成功写入。下一轮省略repairPlan和completedIssueIndex，"
-                    "沿用repairWork.activePlan.files进行必要读取和最小有效写入，不增删或重排活动计划。"
-                    "成功写入后才可按原协议单独声明当前项待验证或切换工作集；禁止为取得资格制造无效写入。"
-                ) if exc.reason == "WORKSET_SWITCH_BEFORE_WRITE" else (
-                    "上一轮修复计划未执行。按repairWork中第一个未完成问题返回repairPlan(issueIndex,files)，"
-                    "files仅从allowedFiles选择最多3个；整批工具只能操作活动文件，禁止目录扫描。"
-                    "已有计划直接继续必要读取及写入；连续三个完整纯读批次后必须先写入。"
-                    "成功写入后用completedIssueIndex单独声明当前项待验证，不能跳项或仅声称全部完成。"
-                    "若剩余工具不足以继续纯读取，请依据当前完整可见结果完成最小有效写入，禁止无效写入凑资格。"
-                )
+                # 仅采用已接受工作集；被拒新计划的局部写入标记不具有效力。
+                context["repairPlanFeedback"] = repair_plan_feedback(exc.reason, loop["repair_work"])
                 return {"vue_loop": loop, "context": context}
             loop["repair_work"] = work
         # 当前响应已被接受，后续无关异常不能带上上轮拒绝现场；旧checkpoint缺字段也可接续。
