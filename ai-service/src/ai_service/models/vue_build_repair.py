@@ -32,12 +32,29 @@ def component_repair_issues(build, snapshot):
                    for item in snapshot["files"])
             or any(issue["file"] not in manifest for issue in build["componentIssues"])):
         return [], []
-    issues = []
+    grouped = {}
     for item in build["componentIssues"]:
-        issues.append({
-            "code": "TECHNICAL_ERROR",
-            "summary": f"{item['component']} 缺少必填属性 {item['prop']}",
-            "evidence": f"可信必填属性检查：{item['file']} -> {item['component']}.{item['prop']}",
-            "repair_hint": "读取该调用方和直接子组件，按实际声明补齐属性并核对对象字段；沿用现有功能和数据，不删除必填声明规避检查。",
-        })
+        grouped.setdefault(item["file"], []).append(f"{item['component']}.{item['prop']}")
+    issues = []
+    for path, entries in grouped.items():
+        prefix = f"可信必填属性检查：{path} -> "
+        evidence = prefix
+        for entry in entries:
+            candidate = evidence + ("；" if evidence != prefix else "") + entry
+            # 保留每个完整属性证据；极限标识符超出原反馈上限时按条目拆分。
+            if len(candidate) > 600:
+                issues.append(_repair_issue(evidence))
+                evidence = prefix + entry
+            else:
+                evidence = candidate
+        issues.append(_repair_issue(evidence))
     return issues, manifest
+
+
+def _repair_issue(evidence):
+    return {
+        "code": "TECHNICAL_ERROR",
+        "summary": "同一调用文件缺少必填属性，需核对本项列出的全部属性",
+        "evidence": evidence,
+        "repair_hint": "先读取调用方，优先在该文件补齐本项全部属性；只把当前确有必要核对的直接子组件纳入最多3文件工作集，勿为穷举依赖在写入前换集。按实际声明核对对象字段；沿用现有功能和数据，不删除必填声明规避检查。",
+    }

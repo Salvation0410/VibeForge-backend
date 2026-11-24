@@ -55,7 +55,7 @@ def test_sse_keeps_counts_not_source_and_requires_frame_boundary():
     assert unfinished.finish()["incompleteFrame"] is True
 
 
-def fake_transport(events, requests, used_before=2):
+def fake_transport(events, requests, used_before=2, max_calls=60):
     reads = 0
 
     def handle(request):
@@ -65,8 +65,9 @@ def fake_transport(events, requests, used_before=2):
             assert "cookie" not in request.headers
             assert request.headers["authorization"] == "Bearer proxy-secret"
             reads += 1
-            return httpx.Response(200, json={"used": used_before if reads == 1 else min(used_before + 3, 60),
-                                           "max_calls": 60, "available": True, "secret": "private-status"})
+            after = used_before + 3 if max_calls is None else min(used_before + 3, max_calls)
+            return httpx.Response(200, json={"used": used_before if reads == 1 else after,
+                                           "max_calls": max_calls, "available": True, "secret": "private-status"})
         assert request.headers["cookie"] == "SESSION=cookie-secret"
         assert "authorization" not in request.headers
         if request.url.path.endswith("/task"):
@@ -115,6 +116,30 @@ def test_exhausted_budget_makes_no_spring_request():
                                 proxy_token="proxy-secret", transport=fake_transport("", requests, used_before=60))
     assert report["attempted"] is False
     assert report["error"] == "ACCEPTANCE_BUDGET_EXHAUSTED"
+    assert all(request.url.port == 18001 for request in requests)
+
+
+def test_explicit_unlimited_status_preserves_audit_delta():
+    report = runner.run_scenario(app_id=123, message="hello", cookies={"SESSION": "cookie-secret"},
+        proxy_token="proxy-secret", transport=fake_transport('event: done\ndata:\n\n', [],
+                                                             used_before=65, max_calls=None))
+    assert report["attempted"] is True
+    assert report["usedDelta"] == 3
+    assert report["budgetAfter"] == {"used": 68, "maxCalls": None, "remaining": None}
+
+
+@pytest.mark.parametrize("bad", [{"used": 1, "available": True},
+                                  {"used": True, "max_calls": None, "available": True},
+                                  {"used": -1, "max_calls": None, "available": True},
+                                  {"used": 0, "max_calls": False, "available": True}])
+def test_unlimited_support_keeps_malformed_status_fail_closed(bad):
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=bad)
+    report = runner.run_scenario(app_id=123, message="hello", cookies={"SESSION": "cookie-secret"},
+                                proxy_token="proxy-secret", transport=httpx.MockTransport(handler))
+    assert report["attempted"] is False and report["error"] == "PROXY_STATUS_INVALID"
     assert all(request.url.port == 18001 for request in requests)
 
 

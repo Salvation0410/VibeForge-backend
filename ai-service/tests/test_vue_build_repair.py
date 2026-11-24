@@ -31,6 +31,39 @@ def test_component_issues_require_structured_evidence_and_complete_safe_manifest
     assert initial_repair_work(issues, manifest)
 
 
+def test_same_caller_props_form_one_complete_repair_task():
+    entries = [ISSUE, {**ISSUE, "component": "OrderTable", "prop": "statusOptions"}]
+    issues, manifest = component_repair_issues({**BUILD, "componentIssues": entries}, SNAPSHOT)
+    assert len(issues) == 1
+    assert "SalesTrend.data" in issues[0]["evidence"]
+    assert "OrderTable.statusOptions" in issues[0]["evidence"]
+    assert "先读取调用方" in issues[0]["repair_hint"]
+    assert "最多3文件" in issues[0]["repair_hint"]
+    assert initial_repair_work(issues, manifest)
+
+
+def test_grouping_preserves_first_caller_and_per_caller_evidence_order():
+    entries = [ISSUE, {**ISSUE, "file": "src/SalesTrend.vue", "prop": "label"},
+               {**ISSUE, "prop": "title"}]
+    issues, _ = component_repair_issues({**BUILD, "componentIssues": entries}, SNAPSHOT)
+    assert len(issues) == 2
+    assert issues[0]["evidence"].index("SalesTrend.data") < issues[0]["evidence"].index("SalesTrend.title")
+    assert "src/SalesTrend.vue" in issues[1]["evidence"]
+
+
+def test_long_group_splits_without_losing_any_evidence():
+    path = "src/" + "a" * 172 + ".vue"
+    entries = [{"file": path, "component": chr(65 + i) * 80, "prop": "p" * 80} for i in range(4)]
+    snapshot = {**SNAPSHOT, "files": [{"path": path, "content": "<template/>", "truncated": False}],
+                "eligibleFileCount": 1, "includedFileCount": 1}
+    issues, manifest = component_repair_issues({**BUILD, "componentIssues": entries}, snapshot)
+    assert 1 < len(issues) < 4
+    assert all(len(item["evidence"]) <= 600 for item in issues)
+    for entry in entries:
+        assert sum((entry["component"] + "." + entry["prop"]) in issue["evidence"] for issue in issues) == 1
+    assert initial_repair_work(issues, manifest)
+
+
 @pytest.mark.parametrize("change", [
     {"componentIssues": []}, {"componentIssues": [ISSUE] * 5},
     {"componentIssues": [{**ISSUE, "file": "../private.vue"}]},
@@ -115,11 +148,12 @@ async def test_legacy_build_response_does_not_read_extra_snapshot(settings):
 
 
 async def test_real_workflow_hard_failure_reaches_workset_and_rebuild(settings):
+    grouped_build = {**BUILD, "componentIssues": [ISSUE, {**ISSUE, "prop": "title"}]}
     class Gateway(FakeToolGateway):
         async def invoke(self, name, arguments, **kwargs):
             result = await super().invoke(name, arguments, **kwargs)
             if name == "project_build" and sum(c["name"] == name for c in self.calls) == 1:
-                return deepcopy(BUILD)
+                return deepcopy(grouped_build)
             return result
 
     model = FakeModel()
@@ -128,6 +162,8 @@ async def test_real_workflow_hard_failure_reaches_workset_and_rebuild(settings):
     assert events[-1].type == "completed"
     repairs = [context["context"] for name, context in model.calls if name == "repair"]
     assert repairs and repairs[0]["repairWork"]["issues"][0]["code"] == "TECHNICAL_ERROR"
+    assert len(repairs[0]["repairWork"]["issues"]) == 1
+    assert "SalesTrend.title" in repairs[0]["repairWork"]["issues"][0]["evidence"]
     assert sum(call["name"] == "file_write" for call in gateway.calls) == 1
     assert sum(call["name"] == "project_build" for call in gateway.calls) == 2
     assert "componentIssues" not in str([event.model_dump() for event in events])

@@ -1,4 +1,4 @@
-"""仅供本地真实验收的供应商请求硬预算代理，不属于生产请求链路。
+"""仅供本地真实验收的供应商请求审计代理，不属于生产请求链路。
 
 在 ai-service 目录运行：
   uv run python ../scripts/acceptance_model_proxy.py
@@ -9,6 +9,8 @@
 执行前通过环境 ACCEPTANCE_PROXY_TOKEN 提供随机本地令牌；上游凭据读取
 ai_service.config.Settings。AI 服务使用 http://127.0.0.1:18001/v1 和本地令牌。
 同一轮验收必须始终使用同一账本；不要删除、编辑账本或另建账本绕过总额度。
+仅在用户明确授权不限调用次数的新一轮验收使用 --unlimited；与 --max-calls 互斥，
+独立账本以 null 表示无上限，仍须持久化每次发送许可，不改变既有有限账本。
 计数表示已持久化的发送许可；崩溃窗口可能高估实际请求，绝不退款。
 """
 
@@ -32,8 +34,8 @@ def _now() -> str:
 class BudgetLedger:
     """进程锁负责独占账本，线程锁串行化所有预占及状态写入。"""
 
-    def __init__(self, path: Path, max_calls: int):
-        if not path.is_absolute() or not 1 <= max_calls <= 60:
+    def __init__(self, path: Path, max_calls: int | None):
+        if not path.is_absolute() or (max_calls is not None and (type(max_calls) is not int or not 1 <= max_calls <= 60)):
             raise ValueError("ledger must be absolute and max_calls must be 1..60")
         self.path = path.resolve()
         self._mutex = threading.Lock()
@@ -61,7 +63,8 @@ class BudgetLedger:
                 if (set(self._data) != expected or self._data["version"] != 1
                         or self._data["max_calls"] != max_calls
                         or type(self._data["used"]) is not int
-                        or not 0 <= self._data["used"] <= max_calls
+                        or self._data["used"] < 0
+                        or (max_calls is not None and self._data["used"] > max_calls)
                         or self._data["last_status"] not in {"ready", "reserved", "completed", "failed", "cancelled"}
                         or not all(isinstance(self._data[key], str) for key in ("created_at", "updated_at"))):
                     raise ValueError("invalid ledger or changed budget")
@@ -90,7 +93,7 @@ class BudgetLedger:
         with self._mutex:
             if self._unavailable:
                 raise RuntimeError("acceptance ledger unavailable")
-            if self._data["used"] >= self._data["max_calls"]:
+            if self._data["max_calls"] is not None and self._data["used"] >= self._data["max_calls"]:
                 return False
             self._data.update(used=self._data["used"] + 1, updated_at=_now(), last_status="reserved")
             self._persist()
@@ -104,7 +107,7 @@ class BudgetLedger:
     def snapshot(self) -> dict[str, Any]:
         with self._mutex:
             return {"max_calls": self._data["max_calls"], "used": self._data["used"],
-                    "remaining": self._data["max_calls"] - self._data["used"],
+                    "remaining": (None if self._data["max_calls"] is None else self._data["max_calls"] - self._data["used"]),
                     "last_status": self._data["last_status"], "available": not self._unavailable}
 
     def close(self) -> None:
@@ -257,7 +260,9 @@ def create_app(*, ledger: BudgetLedger, upstream_base_url: str, upstream_api_key
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--max-calls", type=int, default=60)
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--max-calls", type=int, default=60)
+    budget.add_argument("--unlimited", action="store_true")
     parser.add_argument("--ledger", type=Path)
     parser.add_argument("--port", type=int, default=18001)
     args = parser.parse_args(argv)
@@ -275,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
         local_token = os.environ.get("ACCEPTANCE_PROXY_TOKEN", "")
         if not local_token:
             raise ValueError("local token missing")
-        ledger = BudgetLedger(args.ledger, args.max_calls)
+        ledger = BudgetLedger(args.ledger, None if args.unlimited else args.max_calls)
         app = create_app(ledger=ledger, upstream_base_url=settings.model_base_url,
                          upstream_api_key=settings.model_api_key, local_token=local_token)
         uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, log_level="warning")

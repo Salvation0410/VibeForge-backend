@@ -146,13 +146,14 @@ def run_scenario(*, app_id: int, message: str, cookies: dict, proxy_token: str,
         if response.status_code != 200:
             raise ValueError("PROXY_STATUS_FAILED")
         payload = response.json()
-        if (not isinstance(payload, dict) or type(payload.get("used")) is not int
-                or type(payload.get("max_calls")) is not int
-                or not 0 <= payload["used"] <= payload["max_calls"] <= 60
+        if (not isinstance(payload, dict) or type(payload.get("used")) is not int or payload["used"] < 0
+                or "max_calls" not in payload
+                or (payload["max_calls"] is not None and
+                    (type(payload["max_calls"]) is not int or not payload["used"] <= payload["max_calls"] <= 60))
                 or payload.get("available") is not True):
             raise ValueError("PROXY_STATUS_INVALID")
         return {"used": payload["used"], "maxCalls": payload["max_calls"],
-                "remaining": payload["max_calls"] - payload["used"]}
+                "remaining": None if payload["max_calls"] is None else payload["max_calls"] - payload["used"]}
 
     def cancel():
         if stopped.is_set():
@@ -177,7 +178,7 @@ def run_scenario(*, app_id: int, message: str, cookies: dict, proxy_token: str,
                          trust_env=False, timeout=httpx.Timeout(600, connect=10)) as spring_client:
         try:
             report["budgetBefore"] = budget(proxy_client)
-            if report["budgetBefore"]["remaining"] <= 0:
+            if report["budgetBefore"]["remaining"] is not None and report["budgetBefore"]["remaining"] <= 0:
                 raise ValueError("ACCEPTANCE_BUDGET_EXHAUSTED")
             report["attempted"] = True
             if cancel_after_seconds is not None:

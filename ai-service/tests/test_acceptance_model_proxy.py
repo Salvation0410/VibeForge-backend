@@ -52,11 +52,62 @@ def test_dry_run_is_standalone_and_creates_nothing(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_unlimited_cli_is_explicit_mutually_exclusive_and_dry_run_safe(tmp_path):
+    result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--unlimited", "--ledger",
+                             str(tmp_path / "absent.json")], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0 and "DRY RUN" in result.stdout
+    conflict = subprocess.run([sys.executable, "-I", str(SCRIPT), "--unlimited", "--max-calls", "60"],
+                              cwd=tmp_path, capture_output=True, text=True)
+    assert conflict.returncode == 2
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("amount", [0, 61, -1])
 def test_invalid_budget_rejected_before_creating_ledger(tmp_path, amount):
     with pytest.raises(ValueError):
         proxy.BudgetLedger(tmp_path / "budget.json", amount)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_explicit_unlimited_ledger_counts_beyond_sixty_and_recovers(tmp_path):
+    path = tmp_path / "unlimited.json"
+    ledger = proxy.BudgetLedger(path, None)
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            assert all(pool.map(lambda _: ledger.reserve(), range(65)))
+        assert ledger.snapshot()["used"] == 65
+        assert ledger.snapshot()["remaining"] is None
+    finally:
+        ledger.close()
+    recovered = proxy.BudgetLedger(path, None)
+    try:
+        assert recovered.reserve()
+        assert recovered.snapshot()["used"] == 66
+        assert recovered.snapshot()["max_calls"] is None
+    finally:
+        recovered.close()
+    with pytest.raises(RuntimeError):
+        proxy.BudgetLedger(path, 60)
+
+
+def test_bounded_ledger_cannot_silently_become_unlimited(tmp_path):
+    path = tmp_path / "bounded.json"
+    ledger = proxy.BudgetLedger(path, 60)
+    ledger.reserve()
+    ledger.close()
+    with pytest.raises(RuntimeError):
+        proxy.BudgetLedger(path, None)
+    assert json.loads(path.read_text())["used"] == 1
+
+
+def test_unlimited_proxy_still_stops_on_audit_write_failure(tmp_path, monkeypatch):
+    calls = []
+    ledger, app = setup_proxy(tmp_path, lambda request: calls.append(request), max_calls=None)
+    with TestClient(app) as client:
+        monkeypatch.setattr(proxy.os, "replace", lambda *args: (_ for _ in ()).throw(OSError()))
+        assert client.post("/v1/chat/completions", headers=AUTH, json={}).status_code == 503
+        assert not ledger.snapshot()["available"]
+    assert calls == []
 
 
 def test_auth_fixed_target_and_sensitive_content_not_persisted(tmp_path, caplog):
