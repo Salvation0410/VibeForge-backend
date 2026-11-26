@@ -10,6 +10,7 @@ from ai_service.orchestration.subgraphs.schemas import (
 )
 from ai_service.orchestration.vue_tool_loop import VueLoopState, create_vue_loop_nodes, initial_progress
 from ai_service.orchestration.vue_repair_workset import initial_repair_work
+from ai_service.orchestration.vue_managed_patch import initial_managed_patch
 
 
 def vue_recursion_limit(settings) -> int:
@@ -39,6 +40,9 @@ def build_vue_tool_subgraph(workflow, emitter, thread_id, terminal, *, node="vue
         progress = initial_progress(context, prefix, datetime.now(UTC).isoformat())
         if node == "repair" and not legacy:
             progress["repair_work"] = initial_repair_work(state.get("repair_issues"), state.get("repair_file_manifest"))
+            if progress["repair_work"] and callable(getattr(workflow.model, "repair_patch", None)):
+                progress["managed_patch"] = initial_managed_patch(progress["repair_work"])
+                progress["repair_work"] = {}
         return {
             "context": context, "repair_count": count, "token_usage": {}, "finish_reason": None,
             "vue_tool_results": tool_results,
@@ -77,10 +81,14 @@ def build_vue_tool_subgraph(workflow, emitter, thread_id, terminal, *, node="vue
         builder.add_node(name, action)
     builder.add_node("finish", finish)
     builder.add_edge(START, "initialize")
-    builder.add_edge("initialize", "model_turn")
+    builder.add_conditional_edges("initialize", lambda state: "managed_model" if state["vue_loop"].get("managed_patch")
+                                  else "model_turn", {"managed_model": "managed_model", "model_turn": "model_turn"})
     builder.add_edge("model_turn", "validate_turn")
-    destinations = {"execute_tool": "execute_tool", "model_turn": "model_turn", "finish": "finish"}
+    builder.add_edge("managed_model", "managed_validate")
+    destinations = {"execute_tool": "execute_tool", "model_turn": "model_turn", "finish": "finish",
+                    "managed_model": "managed_model"}
     builder.add_conditional_edges("validate_turn", lambda state: state["vue_loop"]["next_step"], destinations)
+    builder.add_conditional_edges("managed_validate", lambda state: state["vue_loop"]["next_step"], destinations)
     builder.add_edge("execute_tool", "continue_loop")
     builder.add_conditional_edges("continue_loop", lambda state: state["vue_loop"]["next_step"], destinations)
     builder.add_edge("finish", END)

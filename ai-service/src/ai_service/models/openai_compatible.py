@@ -14,6 +14,7 @@ from ai_service.config import Settings
 from ai_service.models.input_review import InputReviewError, InputReviewResult, check_context_budget
 from ai_service.models.vue_context import project_vue_context, visible_file_fingerprints
 from ai_service.models.vue_repair import valid_repair_plan
+from ai_service.models.vue_patch import PATCH_INSTRUCTIONS, parse_patch_payload
 from ai_service.models.vue_review_context import vue_review_context
 from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS
 from ai_service.models.generation_brief import GenerationBrief
@@ -317,6 +318,21 @@ class OpenAICompatibleModel:
         if result.reviewer is not role:
             raise QualityReviewOutputError("identity_mismatch")
         return result
+
+    async def repair_patch(self, context: dict[str, Any]) -> ModelTurn:
+        """托管修复不叠加工具/首次规划提示；预算和完整源码投影仍沿统一边界。"""
+        instructions = PATCH_INSTRUCTIONS + frontend_instructions(context)
+        visibility = {}
+        messages = self._vue_messages(instructions, context, generation=True, visibility=visibility)
+        response = await self._invoke(messages, generation=True)
+        turn = _model_turn(response, "")
+        turn.vue_visible_files = visibility
+        try:
+            turn.repair_patch = parse_patch_payload(
+                json.loads(_strip_json_fence(str(response.content))), context["repairPatch"]["stage"])
+        except (ValueError, TypeError, KeyError):
+            turn.vue_output_invalid = True
+        return turn
 
     async def repair(self, artifact: str, context: dict[str, Any]) -> ModelTurn:
         """结合验证和构建上下文生成修复后的完整产物。"""

@@ -1,0 +1,265 @@
+"""托管补丁只推进已尝试问题，质量仍由原构建和审查决定。"""
+
+from copy import deepcopy
+
+import pytest
+
+from ai_service.models.vue_patch import parse_patch_payload, patch_tools
+from ai_service.models.base import ModelTurn
+from ai_service.orchestration.events import EventEmitter
+from ai_service.orchestration.subgraphs.vue import build_vue_tool_subgraph
+from conftest import FakeModel, FakeToolGateway, MemoryCheckpoint
+from test_subgraphs import CleaningGraphCheckpoint, request_for
+from test_vue_subgraph import initial, make_workflow
+
+
+FILES = ["src/App.vue", "src/data.js", "src/Chart.vue", "src/Table.vue"]
+ISSUE = {"code": "FUNCTIONAL_ERROR", "summary": "数据绑定错误", "evidence": "父子数据不一致", "repair_hint": "修复实际绑定"}
+
+
+@pytest.mark.parametrize("value", [
+    {"readFiles": []}, {"readFiles": FILES + ["src/five.js"]},
+    {"readFiles": [FILES[0], FILES[0]]}, {"readFiles": ["../x"]},
+    {"readFiles": [FILES[0]], "completedIssueIndex": 0}, {"toolCalls": []},
+])
+def test_select_strict_schema(value):
+    with pytest.raises(ValueError):
+        parse_patch_payload(value, "select")
+
+
+def test_four_reads_and_two_files_can_produce_exact_full_file_tools():
+    assert parse_patch_payload({"readFiles": FILES}, "select")["readFiles"] == FILES
+    sources = {FILES[0]: "hello bad\n", FILES[1]: "count=1"}
+    payload = {"patches": [{"path": FILES[0], "old": "bad", "new": "good"},
+                           {"path": FILES[1], "old": "1", "new": "2"}]}
+    tools = patch_tools(parse_patch_payload(payload, "patch"), sources)
+    assert tools == [{"name": "file_modify", "arguments": {"relativeFilePath": FILES[0],
+                     "oldContent": "hello bad\n", "newContent": "hello good\n"}},
+                     {"name": "file_modify", "arguments": {"relativeFilePath": FILES[1],
+                     "oldContent": "count=1", "newContent": "count=2"}}]
+
+
+@pytest.mark.parametrize("patches,sources", [
+    ([], {FILES[0]: "a"}),
+    ([{"path": FILES[0], "old": "", "new": "b"}], {FILES[0]: "a"}),
+    ([{"path": FILES[0], "old": "a", "new": "a"}], {FILES[0]: "a"}),
+    ([{"path": FILES[0], "old": "a", "new": "b"}], {FILES[0]: "aa"}),
+    ([{"path": FILES[0], "old": "x", "new": "b"}], {FILES[0]: "a"}),
+    ([{"path": FILES[1], "old": "a", "new": "b"}], {FILES[0]: "a"}),
+    ([{"path": FILES[0], "old": "a", "new": "b"}, {"path": FILES[0], "old": "b", "new": "a"}], {FILES[0]: "a"}),
+    ([{"path": p, "old": "a", "new": "b"} for p in FILES[:3]], {p: "a" for p in FILES}),
+])
+def test_invalid_patch_batch_never_produces_partial_tools(patches, sources):
+    before = deepcopy(sources)
+    with pytest.raises(ValueError):
+        patch_tools(parse_patch_payload({"patches": patches}, "patch"), sources)
+    assert sources == before
+
+
+class ManagedModel(FakeModel):
+    def __init__(self, *, read_files=None, bad_select=False, bad_patch=False, **kwargs):
+        super().__init__(**kwargs)
+        self.read_files = read_files or FILES[:2]
+        self.bad_select, self.bad_patch = bad_select, bad_patch
+
+    async def repair_patch(self, context):
+        self.calls.append(("patch", deepcopy(context)))
+        if context["repairPatch"]["stage"] == "select":
+            payload = {"readFiles": ["src/outside.js"] if self.bad_select else self.read_files}
+        else:
+            payload = {"patches": [{"path": path, "old": "不存在" if self.bad_patch else "old", "new": "new"}
+                                   for path in self.read_files[:2]]}
+        return ModelTurn("", repair_patch=payload, token_usage={"output_tokens": 1})
+
+
+class ManagedGateway(FakeToolGateway):
+    def __init__(self, fail_write=False, bad_read=False):
+        super().__init__()
+        self.sources = {p: "old " + p for p in FILES}
+        self.fail_write, self.bad_read = fail_write, bad_read
+
+    async def invoke(self, name, arguments, **kwargs):
+        result = await super().invoke(name, arguments, **kwargs)
+        if name == "file_read":
+            return {"content": self.sources[arguments["relativeFilePath"]], **({"truncated": True} if self.bad_read else {})}
+        if name == "file_modify":
+            if self.fail_write:
+                return {"ok": False}
+            path = arguments["relativeFilePath"]
+            assert self.sources[path] == arguments["oldContent"]
+            self.sources[path] = arguments["newContent"]
+            return {"ok": True}
+        if name == "vue_source_snapshot":
+            return {"files": [{"path": p, "content": c, "truncated": False} for p, c in self.sources.items()],
+                    "eligibleFileCount": len(FILES), "includedFileCount": len(FILES), "omittedFileCount": 0, "truncated": False}
+        return result
+
+
+def managed_input(**overrides):
+    return {**initial(), "repair_issues": [ISSUE], "repair_file_manifest": FILES,
+            "context": {"prompt": "只修复数据绑定", "repairPlanFeedback": "过期反馈"}, **overrides}
+
+
+def managed_graph(settings, model=None, gateway=None, checkpoint=None, **kwargs):
+    workflow = make_workflow(settings, model or ManagedModel(), checkpoint or MemoryCheckpoint(), gateway or ManagedGateway())
+    return build_vue_tool_subgraph(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", {}, node="repair", **kwargs), workflow
+
+
+async def test_managed_two_model_turns_four_tools_and_no_public_private_state(settings):
+    model, gateway = ManagedModel(), ManagedGateway()
+    graph, _ = managed_graph(settings, model, gateway)
+    result = await graph.ainvoke(managed_input(tool_call_count=7))
+    assert result["tool_call_count"] == 11 and result["repair_count"] == 1
+    assert [c[1]["repairPatch"]["stage"] for c in model.calls] == ["select", "patch"]
+    assert all("repairPlanFeedback" not in c[1] and "repairWork" not in c[1] for c in model.calls)
+    assert "toolResults" not in model.calls[0][1]
+    assert "managed_patch" not in result and "repairPatch" not in result["context"]
+    assert len(result["context"]["toolResults"]) == 4
+    assert all(gateway.sources[p].startswith("new") for p in FILES[:2])
+
+
+@pytest.mark.parametrize("mode,expected", [("select", 0), ("patch", 2)])
+async def test_rejected_batch_shared_two_retries_no_partial_write(settings, mode, expected):
+    model, gateway = ManagedModel(bad_select=mode == "select", bad_patch=mode == "patch"), ManagedGateway()
+    graph, _ = managed_graph(settings, model, gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input())
+    assert len(gateway.calls) == expected
+    assert not any(c["name"] == "file_modify" for c in gateway.calls)
+    assert len(model.calls) == (3 if mode == "select" else 4)
+
+
+async def test_shared_budget_does_not_allow_reads_to_take_last_write_tool(settings):
+    gateway = ManagedGateway()
+    graph, _ = managed_graph(settings, gateway=gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input(tool_call_count=settings.vue_max_tool_calls - 2))
+    assert not gateway.calls
+
+
+@pytest.mark.parametrize("bad_read", [False, True])
+async def test_unknown_read_or_failed_write_never_advances_issue(settings, bad_read):
+    model, gateway = ManagedModel(), ManagedGateway(fail_write=not bad_read, bad_read=bad_read)
+    graph, _ = managed_graph(settings, model, gateway)
+    with pytest.raises(ValueError if not bad_read else Exception, match="VUE_REPAIR_WORKSET_STALLED|VUE_CONTEXT_BUDGET_EXCEEDED"):
+        await graph.ainvoke(managed_input())
+    assert len([c for c in gateway.calls if c["name"] == "file_modify"]) == (0 if bad_read else 1)
+    assert len(model.calls) == (1 if bad_read else 2)
+
+
+@pytest.mark.parametrize("target", ["read", "write"])
+async def test_checkpoint_restores_after_first_tool_without_repeating_model_or_tool(settings, target):
+    checkpoint, model, gateway = CleaningGraphCheckpoint(), ManagedModel(), ManagedGateway()
+    graph, workflow = managed_graph(settings, model, gateway, checkpoint, interrupt_after=["execute_tool"])
+    graph.checkpointer = checkpoint.saver
+    config = {"configurable": {"thread_id": "42:subgraph-test"}, "recursion_limit": 200}
+    await graph.ainvoke(managed_input(), config)
+    if target == "write":
+        await graph.ainvoke(None, config)
+        await graph.ainvoke(None, config)
+    saved = await graph.aget_state(config)
+    assert saved.values["vue_loop"]["tool_cursor"] == 1
+    assert saved.values["tool_call_count"] == (1 if target == "read" else 3)
+    rebuilt = build_vue_tool_subgraph(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", {}, node="repair")
+    rebuilt.checkpointer = checkpoint.saver
+    result = await rebuilt.ainvoke(None, config)
+    assert result["tool_call_count"] == 4
+    assert len(model.calls) == 2
+    assert len(gateway.calls) == len({c["toolCallId"] for c in gateway.calls}) == 4
+
+
+async def test_cancel_after_first_write_keeps_second_write_unexecuted(settings):
+    from ai_service.orchestration.cancellation import GenerationCancelled
+    checkpoint, gateway = CleaningGraphCheckpoint(), ManagedGateway()
+    graph, workflow = managed_graph(settings, gateway=gateway, checkpoint=checkpoint, interrupt_after=["execute_tool"])
+    graph.checkpointer = checkpoint.saver
+    config = {"configurable": {"thread_id": "42:subgraph-test"}, "recursion_limit": 200}
+    await graph.ainvoke(managed_input(), config)
+    await graph.ainvoke(None, config)
+    await graph.ainvoke(None, config)
+    workflow.cancellations.cancel("42:subgraph-test")
+    with pytest.raises(GenerationCancelled):
+        await graph.ainvoke(None, config)
+    assert len([c for c in gateway.calls if c["name"] == "file_modify"]) == 1
+
+
+async def test_parent_still_rebuilds_reviews_and_has_unique_terminal(settings):
+    from ai_service.models.single_quality_review import SingleReviewResult
+    model, gateway = ManagedModel(reviews=[SingleReviewResult(verdict="REPAIR", issues=[ISSUE]), True]), ManagedGateway()
+    events = await make_workflow(settings, model, MemoryCheckpoint(), gateway).run(request_for("VUE_PROJECT"))
+    assert events[-1].type == "completed"
+    assert sum(e.type in {"completed", "failed"} for e in events) == 1
+    assert sum(c[0] == "patch" for c in model.calls) == 2
+    assert sum(c["name"] == "project_build" for c in gateway.calls) == 2
+    assert sum(c[0] == "review" for c in model.calls) == 2
+    assert "managed_patch" not in str([e.model_dump() for e in events])
+
+
+async def test_adapter_pins_complete_workset_and_uses_strict_separate_prompt():
+    import json
+    from test_openai_compatible import model_with_response
+    model = model_with_response('{"patches":[{"path":"src/App.vue","old":"old","new":"new"}]}')
+    context = {"prompt": "只修数据", "repairPatch": {"stage": "patch", "readFiles": FILES[:2]},
+               "toolResults": [{"toolCallId": str(i), "tool": "file_read", "arguments": {"relativeFilePath": p},
+                                "result": {"content": "old " + p}} for i, p in enumerate(FILES[:2])]}
+    turn = await model.repair_patch(context)
+    assert turn.repair_patch and not turn.tool_calls
+    from ai_service.models.vue_context import file_content_fingerprint
+    assert turn.vue_visible_files == {p: file_content_fingerprint("old " + p) for p in FILES[:2]}
+    system, human = model._client.messages
+    assert "只返回一个JSON对象" in system.content and "repairPlan=" not in system.content
+    assert [i["result"]["content"] for i in json.loads(human.content)["toolResults"]] == ["old " + p for p in FILES[:2]]
+    model._client.response_content = '{"patches":[],"toolCalls":[]}'
+    assert (await model.repair_patch(context)).vue_output_invalid
+
+
+async def test_adapter_refuses_over_budget_complete_workset():
+    from test_openai_compatible import model_with_response
+    model = model_with_response('{}')
+    with pytest.raises(Exception, match="VUE_CONTEXT_BUDGET_EXCEEDED"):
+        await model.repair_patch({"repairPatch": {"stage": "patch", "readFiles": FILES}, "toolResults": [
+            {"toolCallId": str(i), "tool": "file_read", "arguments": {"relativeFilePath": p},
+             "result": {"content": "中" * 4000}} for i, p in enumerate(FILES)]})
+    assert model._client.messages is None
+
+
+async def test_workflow_advances_current_issue_only_after_successful_patch(settings):
+    class TwoIssues(ManagedModel):
+        async def repair_patch(self, context):
+            self.calls.append(("patch", deepcopy(context)))
+            index = 0 if context["repairPatch"]["issue"]["summary"] == ISSUE["summary"] else 1
+            path = FILES[index]
+            payload = ({"readFiles": [path]} if context["repairPatch"]["stage"] == "select" else
+                       {"patches": [{"path": path, "old": "old", "new": "new"}]})
+            return ModelTurn("", repair_patch=payload)
+    model, gateway = TwoIssues(), ManagedGateway()
+    graph, _ = managed_graph(settings, model, gateway)
+    result = await graph.ainvoke(managed_input(repair_issues=[ISSUE, {**ISSUE, "summary": "第二问题"}]))
+    assert [c[1]["repairPatch"]["issue"]["summary"] for c in model.calls] == [ISSUE["summary"]] * 2 + ["第二问题"] * 2
+    assert result["tool_call_count"] == 4
+    assert [c["name"] for c in gateway.calls] == ["file_read", "file_modify"] * 2
+
+
+async def test_patch_entire_batch_invalid_if_second_file_does_not_match(settings):
+    class Mixed(ManagedModel):
+        async def repair_patch(self, context):
+            turn = await super().repair_patch(context)
+            if context["repairPatch"]["stage"] == "patch":
+                turn.repair_patch["patches"][1]["old"] = "missing"
+            return turn
+    gateway = ManagedGateway()
+    graph, _ = managed_graph(settings, Mixed(), gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input())
+    assert not any(c["name"] == "file_modify" for c in gateway.calls)
+
+
+async def test_model_cancellation_propagates_before_tool_execution(settings):
+    from ai_service.orchestration.cancellation import GenerationCancelled
+    class CancelModel(ManagedModel):
+        async def repair_patch(self, context):
+            raise GenerationCancelled()
+    graph, workflow = managed_graph(settings, CancelModel())
+    with pytest.raises(GenerationCancelled):
+        await graph.ainvoke(managed_input())
+    assert not workflow.tool_gateway.calls

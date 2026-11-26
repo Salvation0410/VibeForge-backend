@@ -84,6 +84,8 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
     if _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
         raise _budget_error()
     active = context.get("repairWork", {}).get("activePlan", {})
+    if context.get("repairPatch", {}).get("stage") == "patch":
+        active = {"files": context["repairPatch"]["readFiles"]}
     if active:
         # 活动工作集的最新完整结果要一起可见，不能轮流省略并诱导再次补读。
         required = set(active["files"])

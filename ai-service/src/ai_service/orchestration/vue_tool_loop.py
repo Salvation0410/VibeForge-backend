@@ -21,6 +21,7 @@ from ai_service.models.input_review import InputReviewError
 from ai_service.models.vue_plan_diagnostics import plan_rejection_snapshot
 from ai_service.orchestration.vue_repair_feedback import repair_plan_feedback
 from ai_service.orchestration.vue_edit_prewrite import MODIFY_READ_FEEDBACK, existing_edit_prewrite_action
+from ai_service.orchestration.vue_managed_patch import create_managed_patch_nodes
 from ai_service.orchestration.vue_repair_workset import (
     RepairPlanError, repair_work_payload, prepare_work_turn, record_work_result, finish_work_batch, require_write_after_reads,
 )
@@ -65,6 +66,7 @@ class VueLoopProgress(TypedDict):
     plan_rejection: dict[str, Any]
     modify_prewrite_warning: bool
     modify_prewrite_warning_visible_total: int
+    managed_patch: dict[str, Any]
 
 
 class VueLoopState(RepairState, total=False):
@@ -100,6 +102,7 @@ def create_vue_loop_nodes(
     modify_budget_guard=False,
 ):
     """生成和修复仅在模型入口不同，批次规则和工具执行路径完全共用。"""
+    managed_nodes, managed_continue = create_managed_patch_nodes(workflow, emitter, thread_id)
     def log_budget(state, loop, *, reason, requested_count=0):
         counts = budget_counts(state["vue_tool_results"], loop["call_id_prefix"])
         repeats = read_repetition_stats(state["vue_tool_results"], loop["call_id_prefix"])
@@ -321,6 +324,8 @@ def create_vue_loop_nodes(
 
     async def continue_loop(state: VueLoopState):
         workflow._raise_if_cancelled(thread_id)
+        if state["vue_loop"].get("managed_patch"):
+            return await managed_continue(state)
         loop = {**state["vue_loop"]}
         # 原始产物基线决定普通修改资格；首次生成的成功写入不改变此基线。
         budget_guard = repair_budget_guard or (
@@ -444,6 +449,7 @@ def create_vue_loop_nodes(
     return {name: observed(action) for name, action in {
         "model_turn": model_turn, "validate_turn": validate_turn,
         "execute_tool": execute_tool, "continue_loop": continue_loop,
+        **managed_nodes,
     }.items()}
 
 

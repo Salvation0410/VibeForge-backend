@@ -33,6 +33,8 @@ class ModelTurn:
     vue_visible_files: dict[str, str] | None = None
     repair_plan: dict[str, Any] | None = None
     completed_issue_index: int | None = None
+    # 托管修复使用独立严格载荷，旧工具循环不得将它解释为完成声明。
+    repair_patch: dict[str, Any] | None = None
 
 
 TextDeltaCallback = Callable[[str], Awaitable[None]]
