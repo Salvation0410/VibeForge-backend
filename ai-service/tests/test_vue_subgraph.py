@@ -145,11 +145,13 @@ async def test_rebuild_parent_resumes_saved_turn_and_batch_without_repeating_wor
 
 
 @pytest.mark.asyncio
-async def test_full_tool_budget_is_not_blocked_by_default_graph_recursion_limit(settings):
-    workflow = make_workflow(settings, FakeModel(vue_tool_calls=40), CleaningGraphCheckpoint())
+@pytest.mark.parametrize("tool_limit", [40, 60])
+async def test_full_tool_budget_is_not_blocked_by_default_graph_recursion_limit(settings, tool_limit):
+    configured = settings.model_copy(update={"vue_max_tool_calls": tool_limit, "max_repair_attempts": 3})
+    workflow = make_workflow(configured, FakeModel(vue_tool_calls=tool_limit), CleaningGraphCheckpoint())
     events = await workflow.run(request_for("VUE_PROJECT"))
     assert events[-1].type == "completed"
-    assert len([call for call in workflow.tool_gateway.calls if ":vue-generate:" in call["toolCallId"]]) == 40
+    assert len([call for call in workflow.tool_gateway.calls if ":vue-generate:" in call["toolCallId"]]) == tool_limit
 
 
 @pytest.mark.asyncio

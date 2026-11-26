@@ -659,14 +659,25 @@ def test_model_max_tokens_defaults_to_8192_and_must_be_positive():
         )
 
 
-def test_vue_tool_call_budget_defaults_to_forty():
+def test_generation_budget_defaults_to_sixty_tools_and_three_repairs(monkeypatch):
+    monkeypatch.delenv("AI_SERVICE_VUE_MAX_TOOL_CALLS", raising=False)
+    monkeypatch.delenv("AI_SERVICE_MAX_REPAIR_ATTEMPTS", raising=False)
     settings = Settings(
         _env_file=None,
         internal_bearer_token="internal-token",
         spring_gateway_base_url="http://spring.test",
         spring_gateway_bearer_token="gateway-token",
     )
-    assert settings.vue_max_tool_calls == 40
+    assert settings.vue_max_tool_calls == 60
+    assert settings.max_repair_attempts == 3
+
+
+@pytest.mark.parametrize("limit", [0, 61])
+def test_vue_tool_budget_rejects_values_outside_one_to_sixty(limit):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, internal_bearer_token="internal-token",
+                 spring_gateway_base_url="http://spring.test",
+                 spring_gateway_bearer_token="gateway-token", vue_max_tool_calls=limit)
 
 
 def test_checkpoint_postgres_defaults():

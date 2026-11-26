@@ -221,6 +221,9 @@ def settings() -> Settings:
         spring_gateway_bearer_token="spring-secret",
         checkpoint_enabled=False,
         checkpoint_required=False,
+        # 历史工作流用例按40/2构造边界现场；默认值与60/3链路由专项测试单独验证。
+        vue_max_tool_calls=40,
+        max_repair_attempts=2,
         # 旧行为测试固定关闭新增增强；准备阶段专项测试另行覆盖默认开启路径。
         frontend_skills_enabled=False,
         prompt_rewrite_enabled=False,
