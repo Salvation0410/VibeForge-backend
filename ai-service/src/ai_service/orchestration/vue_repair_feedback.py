@@ -3,6 +3,14 @@
 
 def repair_plan_feedback(reason: str, work: dict) -> str:
     """失败响应中的新计划可能已局部重置写入标记，调用方必须传原活动状态。"""
+    if len(work.get("completed", [])) == len(work.get("issues", [])):
+        return "所有问题均已声明待验证。不要重复completedIssueIndex或新增计划/工具，仅返回空toolCalls交回原构建与审查。"
+    if not work.get("active") and "pre_read_count" in work:
+        return (
+            "上一轮整批未执行。建计划前仅可在preReadRemaining内用file_read读取allowedFiles内必要依赖，"
+            "不能混入写入、目录或图片工具；预读额度为零或无需预读时，按第一个未完成问题返回repairPlan，最多3个清单内文件。"
+            "写入只允许在已接受的工作集内完成；剩余工具不足时不能继续纯读或制造无效写入。"
+        )
     if reason == "TOOL_OUTSIDE_WORKSET":
         boundary = (
             "上一轮整批工具未执行。allowedFiles只是建立计划的候选清单，"

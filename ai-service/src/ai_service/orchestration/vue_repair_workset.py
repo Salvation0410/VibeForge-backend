@@ -7,6 +7,17 @@ from ai_service.models.vue_repair import safe_repair_path, valid_repair_plan
 from ai_service.models.vue_plan_diagnostics import PLAN_REJECTION_REASONS, STALLED_REASON
 from ai_service.orchestration.vue_budget import is_complete_file_read
 
+PRE_READ_LIMIT = 4
+
+
+def _pre_read_remaining(work):
+    # 缺字段旧检查点不自动获得新额度；写工作集一旦建立就关闭预读窗口。
+    count = work.get("pre_read_count")
+    if (work["active"] or len(work["completed"]) == len(work["issues"])
+            or type(count) is not int or not 0 <= count <= PRE_READ_LIMIT):
+        return 0
+    return PRE_READ_LIMIT - count
+
 
 def initial_repair_work(issues, manifest):
     if not isinstance(issues, list) or not 1 <= len(issues) <= 12:
@@ -20,13 +31,16 @@ def initial_repair_work(issues, manifest):
             or not all(safe_repair_path(path) for path in manifest) or len(set(manifest)) != len(manifest)):
         return {}
     return {"issues": deepcopy(issues), "manifest": list(manifest), "active": {}, "completed": [],
-            "active_write": False, "read_batches": 0, "planning_only": False}
+            "active_write": False, "read_batches": 0, "planning_only": False, "pre_read_count": 0}
 
 
 def repair_work_payload(work):
     """任务和声明可以供模型接续，私有可见性及停滞诊断不进入载荷。"""
     return {"issues": deepcopy(work["issues"]), "allowedFiles": list(work["manifest"]),
             "maxFiles": 3, "activePlan": deepcopy(work["active"]),
+            "phase": ("verify" if len(work["completed"]) == len(work["issues"]) else
+                      "edit" if work["active"] else "pre_read"),
+            "preReadRemaining": _pre_read_remaining(work),
             "completedIssueIndexes": list(work["completed"]), "activeWriteSucceeded": work["active_write"]}
 
 
@@ -69,7 +83,10 @@ def prepare_work_turn(previous: dict[str, Any], turn: dict[str, Any]):
             _invalid("COMPLETION_WITH_PLAN")
         work.update(completed=[*work["completed"], completed], active={}, active_write=False,
                     read_batches=0, planning_only=False)
-        return work, "continue"
+        if "pre_read_count" in work:
+            work["pre_read_count"] = 0
+        # 末项合法声明直接交回可信验证，避免多余模型轮次重复同一声明；不代表质量通过。
+        return work, "finish" if len(work["completed"]) == len(work["issues"]) else "continue"
     if pending is None:
         if calls or plan is not None:
             _invalid("WORK_ALREADY_COMPLETED")
@@ -86,6 +103,18 @@ def prepare_work_turn(previous: dict[str, Any], turn: dict[str, Any]):
                 _invalid("WORKSET_SWITCH_BEFORE_WRITE")
             work.update(active=deepcopy(plan), active_write=False, read_batches=0, planning_only=False)
     if not work["active"]:
+        if (plan is None and calls and "pre_read_count" in work
+                and type(work["pre_read_count"]) is int and 0 <= work["pre_read_count"] <= PRE_READ_LIMIT
+                and all(call["name"] == "file_read" for call in calls)):
+            # 按接受的工具数预占，失败读取也计数；批次中任一越界都不能先执行第一项。
+            for call in calls:
+                path = call.get("arguments", {}).get("relativeFilePath")
+                if not safe_repair_path(path) or path not in work["manifest"]:
+                    _invalid("TOOL_OUTSIDE_WORKSET")
+            if len(calls) > _pre_read_remaining(work):
+                _invalid(STALLED_REASON)
+            work["pre_read_count"] += len(calls)
+            return work, "execute"
         _invalid("PLAN_REQUIRED")
     if not calls:
         # 每个工作集只容许一次纯规划响应；后续无工具响应须明确逐项声明完成。
@@ -116,7 +145,7 @@ def record_work_result(previous, item):
 
 def finish_work_batch(previous, results):
     work = deepcopy(previous)
-    complete_reads = bool(results) and all(is_complete_file_read(item) for item in results)
+    complete_reads = bool(work["active"]) and bool(results) and all(is_complete_file_read(item) for item in results)
     if complete_reads:
         work["read_batches"] += 1
     else:

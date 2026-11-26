@@ -1646,7 +1646,8 @@ def test_vue_multi_agent_review_context_excludes_unbounded_generation_state(
         assert current_artifact_marker not in call["artifact"]
 
     repair_calls = [data for name, data in model.calls if name == "repair"]
-    assert len(repair_calls) == 4
+    # 最后一项声明直接交验，工具历史和审查隔离仍由上下断言核对。
+    assert len(repair_calls) == 3
     assert all(call["context"]["toolResults"] for call in repair_calls)
     assert tool_source_marker in json.dumps(repair_calls, ensure_ascii=False)
     assert events[-1]["type"] == "completed"
@@ -1691,7 +1692,8 @@ def test_vue_multi_agent_two_blocking_rounds_exhaust_repairs_without_leaking_rev
 
     assert events[-1]["type"] == "failed"
     repair_calls = [data for name, data in model.calls if name == "repair"]
-    assert [call["context"]["repairCount"] for call in repair_calls] == [1, 1, 1, 2, 2, 2]
+    # 每阶段保留写入和完成声明，省去多余结束模型轮次。
+    assert [call["context"]["repairCount"] for call in repair_calls] == [1, 1, 2, 2]
     snapshot_calls = [call for call in gateway.calls if call["name"] == "vue_source_snapshot"]
     assert [call["toolCallId"] for call in snapshot_calls] == [
         "req-1:vue-source-snapshot:0",

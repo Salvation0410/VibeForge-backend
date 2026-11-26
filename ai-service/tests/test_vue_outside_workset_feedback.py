@@ -123,5 +123,6 @@ async def test_hard_build_replay_recovers_from_both_feedback_states_and_revalida
     assert sum(e.type in {"completed", "failed"} for e in events) == 1
     assert sum(c["name"] == "project_build" for c in gateway.calls) == 2
     assert [c["name"] for c in gateway.calls if c["name"].startswith("file_")] == ["file_read", "file_write"]
-    assert sum(name == "repair" for name, _ in model.calls) == 6
+    # 两次越界纠偏仍完整执行，只省去末项声明后的结束轮次。
+    assert sum(name == "repair" for name, _ in model.calls) == 5
     assert "repairPlanFeedback" not in str([event.model_dump() for event in events])

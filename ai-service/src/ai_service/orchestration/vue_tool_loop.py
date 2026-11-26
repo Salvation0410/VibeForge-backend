@@ -224,6 +224,8 @@ def create_vue_loop_nodes(
                 context["repairPlanFeedback"] = repair_plan_feedback(exc.reason, loop["repair_work"])
                 return {"vue_loop": loop, "context": context}
             loop["repair_work"] = work
+            # 旧拒绝反馈在有效响应后失效，不能诱导下一问题继续执行前一阶段的声明。
+            context.pop("repairPlanFeedback", None)
         # 当前响应已被接受，后续无关异常不能带上上轮拒绝现场；旧checkpoint缺字段也可接续。
         loop["plan_rejection"] = {}
         usage = dict(state.get("token_usage", {}))

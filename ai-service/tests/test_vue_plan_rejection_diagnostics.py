@@ -335,7 +335,8 @@ async def test_targeted_feedback_keeps_active_plan_then_writes_and_returns_to_or
     assert events[-1].type == "completed"
     assert sum(e.type in {"completed", "failed"} for e in events) == 1
     assert sum(c["name"] == "project_build" for c in gateway.calls) == 2
-    assert len([c for c in model.calls if c[0] == "repair"]) == 5
+    # 末项声明直接交验，省去原额外结束轮次。
+    assert len([c for c in model.calls if c[0] == "repair"]) == 4
     feedbacks = [ctx.get("repairPlanFeedback", "") for name, ctx in model.calls if name == "repair"]
     assert any("省略repairPlan" in feedback for feedback in feedbacks)
     assert all("WORKSET_SWITCH_BEFORE_WRITE" not in feedback and "src/" not in feedback for feedback in feedbacks)
