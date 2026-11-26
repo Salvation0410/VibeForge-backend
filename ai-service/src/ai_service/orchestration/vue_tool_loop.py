@@ -20,6 +20,7 @@ from ai_service.orchestration.repair_diagnostics import save_repair_failure
 from ai_service.models.input_review import InputReviewError
 from ai_service.models.vue_plan_diagnostics import plan_rejection_snapshot
 from ai_service.orchestration.vue_repair_feedback import repair_plan_feedback
+from ai_service.orchestration.vue_edit_prewrite import MODIFY_READ_FEEDBACK, existing_edit_prewrite_action
 from ai_service.orchestration.vue_repair_workset import (
     RepairPlanError, repair_work_payload, prepare_work_turn, record_work_result, finish_work_batch, require_write_after_reads,
 )
@@ -62,6 +63,8 @@ class VueLoopProgress(TypedDict):
     omitted_reread_count: int
     repair_work: dict[str, Any]
     plan_rejection: dict[str, Any]
+    modify_prewrite_warning: bool
+    modify_prewrite_warning_visible_total: int
 
 
 class VueLoopState(RepairState, total=False):
@@ -87,6 +90,7 @@ def initial_progress(context: dict[str, Any], prefix: str, started_at: str) -> V
         "prewrite_warning_visible_total": 0,
         "visible_files": {}, "visible_repeat_count": 0, "visible_repeat_total": 0, "omitted_reread_count": 0,
         "repair_work": {}, "plan_rejection": {},
+        "modify_prewrite_warning": False, "modify_prewrite_warning_visible_total": 0,
     }
 
 
@@ -133,6 +137,9 @@ def create_vue_loop_nodes(
         }
         if loop.get("repair_work"):
             model_context["repairWork"] = repair_work_payload(loop["repair_work"])
+        if loop.get("modify_prewrite_warning", False) and not loop.get("successful_write", False):
+            # 仅注入当前模型消息，避免把临时纠偏带入父图、Reviewer或下个阶段。
+            model_context["modifyReadFeedback"] = MODIFY_READ_FEEDBACK
         await emitter.emit("node_status", node, data={
             "status": "progress", "message": f"正在生成项目文件，已写入 {len(loop['written_files'])} 个文件。",
         })
@@ -345,6 +352,20 @@ def create_vue_loop_nodes(
                     if loop.get("visible_repeat_total", 0) - loop.get("prewrite_warning_visible_total", 0) >= 4:
                         log_budget(state, loop, reason="PREWRITE_READ_STALLED")
                         raise ValueError("VUE_REPAIR_READ_STALLED: 修复持续重复读取且尚未成功写入，本轮已停止")
+            modify_action = existing_edit_prewrite_action(
+                state, loop, enabled=modify_budget_guard and node == "vue_agent",
+                max_tools=workflow.settings.vue_max_tool_calls, max_repairs=workflow.settings.max_repair_attempts,
+            )
+            if modify_action is not None:
+                if modify_action == "warn":
+                    loop.update(modify_prewrite_warning=True,
+                                modify_prewrite_warning_visible_total=loop.get("visible_repeat_total", 0))
+                reason = {"warn": "MODIFY_PREWRITE_READ_WARNING", "repeat": "MODIFY_PREWRITE_READ_LIMIT",
+                          "reserve": "MODIFY_PREWRITE_RESERVE"}[modify_action]
+                log_budget(state, loop, reason=reason)
+                loop.update(pending_tools=[], tool_cursor=0, batch_has_successful_write=False,
+                            next_step="model_turn" if modify_action == "warn" else "finish")
+                return {"vue_loop": loop}
             if budget_guard:
                 batch = loop["pending_tools"]
                 results = state["vue_tool_results"][-len(batch):] if batch else []

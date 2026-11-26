@@ -1,0 +1,37 @@
+# 已有Vue普通修改写前纠偏与交验设计
+
+日期：2026-11-26。用户要求继续执行上一轮建议，本轮先落实写前重复读保护和修复额度预留；依赖预读独立留待下一轮。
+
+## 证据及方案选择
+
+真实请求e3186abb-f4c2-4230-8b4e-5cb4b935175d在vue_agent完成60读、0写，其中56次重复读；后续构建仍缺属性，正式修复最终VUE_CONTEXT_BUDGET_EXCEEDED。原modify_budget_guard要求successful_write=true，所以写后保护从未触发。现有test_read_only_existing_edit_does_not_arm_repair_prewrite_guard固定了读取直到耗尽的旧行为。
+
+选择分步修复：本轮只增加普通修改写前纠偏与交回验证，不同时改变repairWork。替代方案是同时增加有限依赖预读阶段，能改善第4文件读取，但涉及新的计划、投影及恢复规则，难以独立归因；直接放宽活动工作集或再增额度更容易恢复循环读全工程，不采用。上轮首请求的WORKSET_SWITCH_BEFORE_WRITE/TOOL_OUTSIDE_WORKSET仍是待解决问题，本轮不声称修复它。
+
+## 资格与判断
+
+仅正式vue_agent、原始currentArtifact.exists严格为true、本阶段尚无显式成功file_write/file_modify且仍有正式修复机会启用。repair_count必须为有效非负整数且小于max_repair_attempts；旧字段缺失不推断有后续修复机会。首次生成、legacy、正式repair、HTML/MULTI_FILE和无后续修复机会沿原策略。
+
+判断只发生在整批工具已全部完成、该批为完整成功纯file_read、无pendingFiles且图片要求已满足时。读取资格复用is_complete_file_read；未知、失败、截断、混合批次不交验。单独删除不算成功写入。原始基线不因本次写入改变。
+
+无成功写入时，连续4次读取请求前模型最终消息中已完整可见且内容未变的文件，给本阶段一次固定modifyReadFeedback，提醒利用当前源码做最小有效修改。纠偏后仍连续4次可见重复，在完整批次结束后交回原验证；新信息或非完整读取打断连续计数，投影省略后的补读不作为可见重复。计数与私有警告均复用已实现的可见性取证，不缓存或省略实际工具。
+
+不论可见重复是否达到阈值，剩余共享工具<=12时，满足上述资格的完整纯读批次结束即交回原验证。完整批次可能跨越阈值；不跳过第二工具，不承诺准确保留12次。阈值与正式修复原NEXT_REPAIR_TOOL_RESERVE保持一致，不增加60工具/3次修复，不重置共享计数。
+
+交回后仍需产物校验、强制构建及严格Reviewer，再按原正式repair策略处理失败；交回本身不代表用户修改完成。若产物已满足原请求，原验证可以判通过；本策略不证明修改必需或源码发生变化。图片待完成、pendingFiles、无修复机会、不完整结果持续出现时仍可能耗尽额度，本轮不添加新的普通修改失败错误码或伪造完成声明。
+
+## 状态与模块
+
+新增vue_edit_prewrite.py纯判断函数；vue_tool_loop.py在完整批次结束后使用判断，并仅在下一次模型上下文临时加入固定modifyReadFeedback。私有modify_prewrite_warning及modify_prewrite_warning_visible_total阶段初始化、checkpoint恢复保留；旧状态缺字段按尚未警告起算。首次成功写入后不再注入警告，沿原写后交验。
+
+新增三个固定日志原因MODIFY_PREWRITE_READ_WARNING、MODIFY_PREWRITE_READ_LIMIT、MODIFY_PREWRITE_RESERVE，仅输出原计数，不输出路径、源码、工具参数或模型正文。私有状态不回传父图、Reviewer、公共事件或普通日志；模型只见固定反馈。没有新增数据库schema、公共事件或错误码，正式修复诊断白名单不变。
+
+## 验证与限制
+
+先增加反例测试并确认旧实现失败，再实现。覆盖可见重复纠偏后写入/持续读取交验、投影省略补读最终额度交验、同批第二工具、显式原始基线、缺轮次/无修复机会、完整读取边界、pendingFiles/配图、旧checkpoint及恢复、取消优先和日志安全。完整父图必须实际构建、审查、正式修复并重验，不以子图finish当成功。
+
+Python运行相关回归、全量pytest、compileall及uv lock --check；已知18k小窗口基线失败如仍存在，应保留实测，不改断言掩盖。更新AI README、AGENTS和逐轮交接，中文Conventional Commit提交。
+
+真实验收沿用原无限额持久账本，从159开始记录增量；先在上轮失败应用用同类正常修复请求，再新建电商Vue应用观察自然生成。源码/构建仅通过Spring网关，记录所有失败，成功后浏览器实际检查筛选、搜索、详情；不手改产物或绕过属性门禁。最终恢复正常模型上游并保持用户要求的服务运行。
+
+本策略可能提前消耗正式修复机会，且不能解决repairWork依赖不足、24KiB消息超限、模型错误接线或Reviewer漏判；真实结果决定下一轮是否推进有限依赖预读。

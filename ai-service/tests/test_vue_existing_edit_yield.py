@@ -195,12 +195,19 @@ async def test_cancel_precedes_existing_edit_yield(settings):
         await nodes["continue_loop"](state)
 
 
-async def test_read_only_existing_edit_does_not_arm_repair_prewrite_guard(settings):
+@pytest.mark.parametrize("max_repairs", [0, 2])
+async def test_read_only_existing_edit_reserves_only_available_repair(settings, max_repairs):
     class ReadOnly(FakeModel):
         async def generate(self, branch, context):
             return ModelTurn("必要读取", tool_calls=[ToolCall("file_read", {"relativeFilePath": "src/App.vue"})])
+    settings = settings.model_copy(update={"max_repair_attempts": max_repairs})
     graph = build_vue_tool_subgraph(make_workflow(settings, ReadOnly(), MemoryCheckpoint(), BuildGateway()),
                                    EventEmitter("subgraph-test"), "42:subgraph-test", {})
-    with pytest.raises(ValueError, match="VUE_TOOL_CALL_LIMIT_EXCEEDED"):
-        await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}}},
-                            {"recursion_limit": vue_recursion_limit(settings)})
+    state = {**initial(), "context": {"currentArtifact": {"exists": True}}}
+    config = {"recursion_limit": vue_recursion_limit(settings)}
+    if max_repairs:
+        result = await graph.ainvoke(state, config)
+        assert result["tool_call_count"] == settings.vue_max_tool_calls - 12
+    else:
+        with pytest.raises(ValueError, match="VUE_TOOL_CALL_LIMIT_EXCEEDED"):
+            await graph.ainvoke(state, config)

@@ -1,0 +1,224 @@
+"""已有Vue修改零写入循环的交验回放，不将子图finish当作质量通过。"""
+
+from copy import deepcopy
+import logging
+
+import pytest
+
+from ai_service.models.base import ModelTurn, ToolCall
+from ai_service.models.vue_context import project_vue_context, visible_file_fingerprints
+from ai_service.orchestration.events import EventEmitter
+from ai_service.orchestration.subgraphs.vue import build_vue_tool_subgraph, vue_recursion_limit
+from ai_service.orchestration.vue_tool_loop import create_vue_loop_nodes
+from conftest import FakeModel, MemoryCheckpoint
+from test_subgraphs import CleaningGraphCheckpoint, request_for
+from test_vue_repair_budget_yield import BuildGateway, ready_state
+from test_vue_subgraph import initial, make_workflow
+
+
+class RepeatingEdit(FakeModel):
+    def __init__(self, *, correct=False, visible=True):
+        super().__init__()
+        self.correct, self.visible = correct, visible
+
+    async def generate(self, branch, context):
+        self.calls.append(("generate", deepcopy(context)))
+        if self.correct and context["vueGeneration"]["writtenFiles"]:
+            return ModelTurn("交回验证")
+        if self.correct and context.get("modifyReadFeedback"):
+            return ModelTurn("修复当前接线", tool_calls=[ToolCall("file_write", {
+                "relativeFilePath": "src/App.vue", "content": "有效修改",
+            })])
+        visible = visible_file_fingerprints(project_vue_context(context, fits=lambda _: True)) if self.visible else {}
+        return ModelTurn("核对依赖", vue_visible_files=visible, tool_calls=[
+            ToolCall("file_read", {"relativeFilePath": path})
+            for path in ("src/App.vue", "src/Card.vue")
+        ])
+
+
+async def run_edit(settings, model, *, legacy=False, exists=True, checkpoint=None, interrupt_after=None):
+    gateway = BuildGateway()
+    graph = build_vue_tool_subgraph(make_workflow(settings, model, checkpoint or MemoryCheckpoint(), gateway),
+                                   EventEmitter("subgraph-test"), "42:subgraph-test", {}, legacy=legacy,
+                                   interrupt_after=interrupt_after)
+    result = await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": exists}}},
+                                {"recursion_limit": vue_recursion_limit(settings)})
+    return result, gateway
+
+
+@pytest.mark.parametrize("correct,expected", [(True, 7), (False, 10)])
+async def test_visible_repeats_warn_then_write_or_handoff(settings, correct, expected, caplog):
+    model = RepeatingEdit(correct=correct)
+    with caplog.at_level(logging.INFO):
+        result, gateway = await run_edit(settings, model)
+    assert result["tool_call_count"] == expected
+    assert caplog.text.count("reason=MODIFY_PREWRITE_READ_WARNING") == 1
+    assert ("reason=MODIFY_PREWRITE_READ_LIMIT" in caplog.text) is (not correct)
+    assert any(c.get("modifyReadFeedback") for _, c in model.calls)
+    assert "modifyReadFeedback" not in result["context"]
+    assert "vue_loop" not in result
+    assert not any(c["name"] in {"project_build", "vue_source_snapshot"} for c in gateway.calls)
+    assert all("modify_prewrite_warning" not in str(c) for _, c in model.calls)
+    assert "src/" not in caplog.text and "有效修改" not in caplog.text
+
+
+async def test_unknown_visibility_still_reserves_tools_in_full_sixty_tool_graph(settings, caplog):
+    cfg = settings.model_copy(update={"vue_max_tool_calls": 60, "max_repair_attempts": 3})
+    with caplog.at_level(logging.INFO):
+        result, gateway = await run_edit(cfg, RepeatingEdit(visible=False))
+    assert result["tool_call_count"] == 48
+    assert len(gateway.calls) == 48
+    assert "reason=MODIFY_PREWRITE_RESERVE" in caplog.text
+    assert "reason=MODIFY_PREWRITE_READ_WARNING" not in caplog.text
+
+
+@pytest.mark.parametrize("case", [
+    "missing_baseline", "false_baseline", "numeric_baseline", "string_baseline", "written",
+    "historical_write", "missing_count", "invalid_count", "last_repair", "no_repairs",
+    "pending_image", "pending_file", "partial_batch", "mixed", "truncated", "failed", "unknown", "disabled",
+])
+async def test_ineligible_batches_never_handoff_before_write(settings, case):
+    state = ready_state()
+    state.update(repair_count=0, tool_call_count=28, context={"currentArtifact": {"exists": True}})
+    loop = state["vue_loop"]
+    loop["successful_write"] = False
+    if case == "missing_baseline":
+        state["context"] = {}
+    if case in {"false_baseline", "numeric_baseline", "string_baseline"}:
+        state["context"]["currentArtifact"]["exists"] = {"false_baseline": False, "numeric_baseline": 1,
+                                                          "string_baseline": "true"}[case]
+    if case == "written":
+        loop["successful_write"] = True
+        state["tool_call_count"] = 20
+        loop["read_only_batches"] = 0
+    if case == "historical_write":
+        state["vue_tool_results"].insert(0, {"toolCallId": loop["call_id_prefix"] + ":1",
+                                             "tool": "file_write", "result": {"ok": True}})
+    if case == "missing_count":
+        state.pop("repair_count")
+    if case == "invalid_count":
+        state["repair_count"] = True
+    if case == "last_repair":
+        state["repair_count"] = settings.max_repair_attempts
+    if case == "no_repairs":
+        settings = settings.model_copy(update={"max_repair_attempts": 0})
+    if case == "pending_image":
+        loop["image_used"] = False
+    if case == "pending_file":
+        loop["file_plan"] = ["src/Pending.vue"]
+    if case == "partial_batch":
+        loop["pending_tools"].append({"name": "file_read"})
+    if case == "mixed":
+        loop["pending_tools"][0]["name"] = "dir_read"
+    if case in {"truncated", "failed", "unknown"}:
+        state["vue_tool_results"][-1]["result"] = {
+            "truncated": {"content": "部分", "truncated": True}, "failed": {"content": "失败", "ok": False},
+            "unknown": {"ok": True},
+        }[case]
+    before = deepcopy(state)
+    nodes = create_vue_loop_nodes(make_workflow(settings, FakeModel(), MemoryCheckpoint()),
+                                  EventEmitter("subgraph-test"), "42:subgraph-test", "vue_agent",
+                                  modify_budget_guard=case != "disabled")
+    result = await nodes["continue_loop"](state)
+    assert result["vue_loop"]["next_step"] == ("execute_tool" if case == "partial_batch" else "model_turn")
+    assert state == before
+
+
+async def test_reserve_does_not_drop_second_read(settings):
+    state = ready_state()
+    state.update(repair_count=0, tool_call_count=28, context={"currentArtifact": {"exists": True}})
+    loop = state["vue_loop"]
+    loop["successful_write"] = False
+    loop["pending_tools"].append({"name": "file_read", "arguments": {"relativeFilePath": "src/Other.vue"}})
+    gateway = BuildGateway()
+    nodes = create_vue_loop_nodes(make_workflow(settings, FakeModel(), MemoryCheckpoint(), gateway),
+                                  EventEmitter("subgraph-test"), "42:subgraph-test", "vue_agent",
+                                  modify_budget_guard=True)
+    state.update(await nodes["continue_loop"](state))
+    assert state["vue_loop"]["next_step"] == "execute_tool"
+    state.update(await nodes["execute_tool"](state))
+    result = await nodes["continue_loop"](state)
+    assert result["vue_loop"]["next_step"] == "finish"
+    assert state["tool_call_count"] == 29
+    assert len(gateway.calls) == 1
+
+
+async def test_warning_survives_graph_rebuild(settings):
+    checkpoint, model, gateway = CleaningGraphCheckpoint(), RepeatingEdit(), BuildGateway()
+    workflow = make_workflow(settings, model, checkpoint, gateway)
+    graph = build_vue_tool_subgraph(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", {},
+                                   interrupt_after=["continue_loop"])
+    graph.checkpointer = checkpoint.saver
+    config = {"configurable": {"thread_id": "42:subgraph-test"}, "recursion_limit": 300}
+    await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}}}, config)
+    for _ in range(10):
+        saved = await graph.aget_state(config)
+        if saved.values["vue_loop"].get("modify_prewrite_warning"):
+            break
+        await graph.ainvoke(None, config)
+    else:
+        pytest.fail("未在有限读取内纠偏")
+    assert saved.values["tool_call_count"] == 6
+    rebuilt = build_vue_tool_subgraph(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", {})
+    rebuilt.checkpointer = checkpoint.saver
+    result = await rebuilt.ainvoke(None, config)
+    assert result["tool_call_count"] == 10
+
+
+async def test_handoff_runs_build_repair_and_review_in_parent_graph(settings):
+    class Model(RepeatingEdit):
+        async def repair(self, artifact, context):
+            if not any(":vue-repair:" in r["toolCallId"] for r in context["toolResults"]):
+                return ModelTurn("修复组件", tool_calls=[ToolCall("file_write", {
+                    "relativeFilePath": "src/App.vue", "content": "修复后的组件",
+                })])
+            return ModelTurn("交回构建")
+
+    model, gateway = Model(), BuildGateway()
+    gateway.artifact_context = {"exists": True}
+    events = await make_workflow(settings, model, MemoryCheckpoint(), gateway).run(request_for("VUE_PROJECT"))
+    assert events[-1].type == "completed"
+    assert sum(e.type in {"completed", "failed"} for e in events) == 1
+    assert sum(c["name"] == "project_build" for c in gateway.calls) == 2
+    assert sum(n == "review" for n, _ in model.calls) == 1
+    assert sum(c["name"] == "file_write" for c in gateway.calls) == 1
+    assert all("modifyReadFeedback" not in c["context"] for n, c in model.calls if n == "review")
+
+
+@pytest.mark.parametrize("consecutive,total,warned,warning_total,expected", [
+    (4, 4, False, 0, "warn"), (3, 8, False, 0, None),
+    (0, 8, True, 4, None), (3, 8, True, 4, None),
+    (4, 7, True, 4, None), (4, 8, True, 4, "repeat"),
+])
+def test_new_information_interrupts_visible_repeat_handoff(consecutive, total, warned, warning_total, expected):
+    from ai_service.orchestration.vue_edit_prewrite import existing_edit_prewrite_action
+    state = ready_state()
+    state.update(repair_count=0, tool_call_count=6, context={"currentArtifact": {"exists": True}})
+    loop = state["vue_loop"]
+    loop.update(successful_write=False, visible_repeat_count=consecutive, visible_repeat_total=total,
+                modify_prewrite_warning=warned, modify_prewrite_warning_visible_total=warning_total)
+    assert existing_edit_prewrite_action(state, loop, enabled=True, max_tools=60, max_repairs=3) == expected
+
+
+@pytest.mark.parametrize("legacy,exists", [(True, True), (False, False), (False, None), (False, 1)])
+async def test_first_generation_and_legacy_still_use_original_budget(settings, legacy, exists):
+    with pytest.raises(ValueError, match="VUE_TOOL_CALL_LIMIT_EXCEEDED"):
+        await run_edit(settings, RepeatingEdit(), legacy=legacy, exists=exists)
+
+
+async def test_old_progress_without_new_fields_reserves_and_cancellation_precedes_it(settings):
+    from ai_service.orchestration.cancellation import GenerationCancelled
+    state = ready_state()
+    state.update(repair_count=0, tool_call_count=28, context={"currentArtifact": {"exists": True}})
+    loop = state["vue_loop"]
+    loop["successful_write"] = False
+    loop.pop("modify_prewrite_warning", None)
+    loop.pop("modify_prewrite_warning_visible_total", None)
+    workflow = make_workflow(settings, FakeModel(), MemoryCheckpoint())
+    nodes = create_vue_loop_nodes(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", "vue_agent",
+                                  modify_budget_guard=True)
+    result = await nodes["continue_loop"](state)
+    assert result["vue_loop"]["next_step"] == "finish"
+    workflow.cancellations.cancel("42:subgraph-test")
+    with pytest.raises(GenerationCancelled):
+        await nodes["continue_loop"](state)
