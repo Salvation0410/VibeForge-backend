@@ -16,7 +16,9 @@ from ai_service.models.vue_context import (
     VueContextBudgetError, project_managed_patch_context, project_vue_context, visible_file_fingerprints,
 )
 from ai_service.models.vue_repair import valid_repair_plan
-from ai_service.models.vue_patch import PATCH_INSTRUCTIONS, PatchOutputError, parse_patch_payload
+from ai_service.models.vue_patch import (
+    PATCH_INSTRUCTIONS, PATCH_LEGACY_SELECT, PATCH_SCOPED_INSTRUCTIONS, PatchOutputError, parse_patch_payload,
+)
 from ai_service.models.vue_review_context import vue_review_context
 from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS, VUE_REVIEW_SIZE_CORRECTIONS
 from ai_service.models.generation_brief import GenerationBrief
@@ -367,7 +369,9 @@ class OpenAICompatibleModel:
 
     async def repair_patch(self, context: dict[str, Any]) -> ModelTurn:
         """托管修复不叠加工具/首次规划提示；预算和完整源码投影仍沿统一边界。"""
-        instructions = PATCH_INSTRUCTIONS + frontend_instructions(context)
+        targets = context["repairPatch"].get("writeFiles")
+        instructions = PATCH_INSTRUCTIONS + (PATCH_SCOPED_INSTRUCTIONS if targets is not None else PATCH_LEGACY_SELECT)
+        instructions += frontend_instructions(context)
         visibility = {}
         messages = self._vue_messages(
             instructions, context, generation=True, visibility=visibility,
@@ -378,7 +382,8 @@ class OpenAICompatibleModel:
         turn.vue_visible_files = visibility
         try:
             turn.repair_patch = parse_patch_payload(
-                json.loads(_strip_json_fence(str(response.content))), context["repairPatch"]["stage"])
+                json.loads(_strip_json_fence(str(response.content))), context["repairPatch"]["stage"],
+                write_targets=targets)
         except PatchOutputError as exc:
             turn.vue_output_invalid = True
             turn.repair_patch_output_reason = str(exc)

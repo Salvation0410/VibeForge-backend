@@ -65,7 +65,10 @@ class ManagedModel(FakeModel):
     async def repair_patch(self, context):
         self.calls.append(("patch", deepcopy(context)))
         if context["repairPatch"]["stage"] == "select":
-            payload = {"readFiles": ["src/outside.js"] if self.bad_select else self.read_files}
+            paths = ["src/outside.js"] if self.bad_select else self.read_files
+            payload = {"readFiles": paths}
+            if "writeFiles" in context["repairPatch"]:
+                payload["writeFiles"] = paths[:2]
         else:
             payload = {"patches": [{"path": path, "old": "不存在" if self.bad_patch else "old", "new": "new"}
                                    for path in self.read_files[:2]]}
@@ -280,7 +283,7 @@ async def test_workflow_advances_current_issue_only_after_successful_patch(setti
             self.calls.append(("patch", deepcopy(context)))
             index = 0 if context["repairPatch"]["issue"]["summary"] == ISSUE["summary"] else 1
             path = FILES[index]
-            payload = ({"readFiles": [path]} if context["repairPatch"]["stage"] == "select" else
+            payload = ({"readFiles": [path], "writeFiles": [path]} if context["repairPatch"]["stage"] == "select" else
                        {"patches": [{"path": path, "old": "old", "new": "newer"}]})
             return ModelTurn("", repair_patch=payload)
     model, gateway = TwoIssues(), ManagedGateway()
@@ -480,7 +483,7 @@ async def test_patch_file_limit_retry_reuses_reads_without_partial_write(setting
             self.calls.append(("patch", deepcopy(context)))
             request = context["repairPatch"]
             if request["stage"] == "select":
-                payload = {"readFiles": FILES}
+                payload = {"readFiles": FILES, "writeFiles": FILES[:2]}
             else:
                 # 包括纠偏请求在内，成功返回前不得预检、写入或重复读取。
                 assert [c["name"] for c in gateway.calls] == ["file_read"] * 4
@@ -518,3 +521,63 @@ async def test_patch_file_limit_retry_reuses_reads_without_partial_write(setting
     assert all(path not in feedback for path in FILES)
     assert caplog.text.count("reason=PATCH_FILES") == (1 if corrects else 3)
     assert all(path not in caplog.text for path in FILES)
+
+
+@pytest.mark.parametrize("value,reason", [(None, "PATCH_ARRAY_TYPE"), ({}, "PATCH_ARRAY_TYPE"),
+                                         ([], "PATCH_ARRAY_EMPTY"), ([{}] * 13, "PATCH_ARRAY_LIMIT")])
+def test_patch_array_rejections_are_distinct(value, reason):
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        parse_patch_payload({"patches": value}, "patch")
+
+
+@pytest.mark.parametrize("targets", [[], FILES[:3], [FILES[0]] * 2, [FILES[3]], ["../x"], "src/App.vue"])
+def test_scoped_select_rejects_invalid_write_targets(targets):
+    with pytest.raises(ValueError, match="^WRITE_TARGETS$"):
+        parse_patch_payload({"readFiles": FILES[:2], "writeFiles": targets}, "select", write_targets=[])
+
+
+async def test_scoped_select_reserves_every_write_before_reading(settings, caplog):
+    gateway = ManagedGateway()
+    graph, _ = managed_graph(settings, gateway=gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input(tool_call_count=settings.vue_max_tool_calls - 3))
+    assert not gateway.calls
+    assert caplog.text.count("reason=WRITE_TARGET_BUDGET") == 3
+
+
+@pytest.mark.parametrize("wrong_targets", [FILES[:1], [FILES[0], FILES[2]]])
+async def test_scoped_patch_rejects_missing_target_or_write_to_read_dependency(settings, caplog, wrong_targets):
+    class WrongTargetsModel(ManagedModel):
+        async def repair_patch(self, context):
+            turn = await super().repair_patch(context)
+            if context["repairPatch"]["stage"] == "patch":
+                turn.repair_patch = {"patches": [{"path": path, "old": "old", "new": "new"}
+                                                 for path in wrong_targets]}
+            return turn
+
+    model, gateway = WrongTargetsModel(read_files=FILES[:3]), ManagedGateway()
+    graph, _ = managed_graph(settings, model, gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input())
+    assert [c["name"] for c in gateway.calls] == ["file_read"] * 3
+    assert caplog.text.count("reason=PATCH_TARGET_SCOPE") == 3
+    assert all(c["repairPatch"]["writeFiles"] == FILES[:2] for _, c in model.calls[1:])
+
+
+async def test_old_managed_state_without_write_targets_preserves_original_contract(settings, monkeypatch):
+    from ai_service.orchestration.subgraphs import vue
+
+    init = vue.initial_managed_patch
+
+    def restore_legacy_shape(work, sizes):
+        state = init(work, sizes)
+        del state["write_files"]
+        return state
+
+    monkeypatch.setattr(vue, "initial_managed_patch", restore_legacy_shape)
+    model, gateway = ManagedModel(), ManagedGateway()
+    graph, _ = managed_graph(settings, model, gateway)
+    result = await graph.ainvoke(managed_input())
+    assert result["tool_call_count"] == 4
+    assert all("writeFiles" not in context["repairPatch"] for _, context in model.calls)
+    assert [c["name"] for c in gateway.calls] == ["file_read", "file_read", "vue_patch_validate", "file_modify", "file_modify"]
