@@ -140,6 +140,11 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
         # 局部导入避免纯源码收集函数与原历史投影相互初始化。
         from ai_service.models.vue_dependency_projection import project_dependency_context
         return project_dependency_context(context, fits=fits)
+    existing_edit = "_modifyLatestBatchSize" in context
+    batch_size = context.get("_modifyLatestBatchSize")
+    if existing_edit:
+        # 私有提示仅供投影消费，即使无工具历史也不进入最终消息。
+        context = {k: v for k, v in context.items() if k != "_modifyLatestBatchSize"}
     history = context.get("toolResults", [])
     if not history:
         return context
@@ -175,6 +180,18 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
         else:
             require_vue_budget(stage, summaries, lambda: fits(projected))
 
+    if existing_edit:
+        # 已失效的重复读取不占模型预算；完整审计历史保持原样。
+        indices = [index for index in range(len(history)) if index not in stale or index == len(history) - 1]
+        recent_read_indices = {index for index in indices
+            if type(batch_size) is int and 1 <= batch_size <= 2 and index >= len(history) - batch_size
+            and is_complete_file_read(history[index])}
+        history = [history[index] for index in indices]
+        summaries = [summaries[index] for index in indices]
+        recent_reads = {position for position, index in enumerate(indices) if index in recent_read_indices}
+        stale = {position for position, index in enumerate(indices) if index in stale}
+    else:
+        recent_reads = set()
     projected["toolResults"] = summaries
     require_payload("SUMMARIES")
     active = context.get("repairWork", {}).get("activePlan", {})
@@ -189,6 +206,8 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
         require_payload("ACTIVE_WORKSET")
         return projected
     # 最新结果是模型下一步操作的直接依据，放不下必须失败，不能诱导反复重读同一大文件。
+    # 最近批次是原历史的后缀，逆序试放天然优先于更早的读取。
+    omitted_recent = False
     for index in range(len(history) - 1, -1, -1):
         if index in stale:
             continue
@@ -198,4 +217,11 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
             require_payload("LATEST_RESULT")
         elif _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
             summaries[index] = summary
+            omitted_recent |= index in recent_reads
+    if omitted_recent:
+        # 提示本身也要通过实际输入预算；放不下时保留原提示与完整结果。
+        original = projected["toolContextPolicy"]
+        projected["toolContextPolicy"] += "最近同批的部分源码无法一起保留；先缩小本次修改的工作集，不要交替重复读取同一组文件。"
+        if not fits(projected):
+            projected["toolContextPolicy"] = original
     return projected

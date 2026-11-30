@@ -29,7 +29,7 @@ class RepeatingEdit(FakeModel):
             return ModelTurn("修复当前接线", tool_calls=[ToolCall("file_write", {
                 "relativeFilePath": "src/App.vue", "content": "有效修改",
             })])
-        visible = visible_file_fingerprints(project_vue_context(context, fits=lambda _: True)) if self.visible else {}
+        visible = visible_file_fingerprints(project_vue_context(context, fits=lambda _: True)) if self.visible else None
         return ModelTurn("核对依赖", vue_visible_files=visible, tool_calls=[
             ToolCall("file_read", {"relativeFilePath": path})
             for path in ("src/App.vue", "src/Card.vue")
@@ -222,3 +222,62 @@ async def test_old_progress_without_new_fields_reserves_and_cancellation_precede
     workflow.cancellations.cancel("42:subgraph-test")
     with pytest.raises(GenerationCancelled):
         await nodes["continue_loop"](state)
+
+
+async def test_alternating_budget_omissions_warn_then_handoff_without_writes(settings, caplog):
+    class LargeReadGateway(BuildGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            if name == "file_read":
+                return {"content": arguments["relativeFilePath"] + "x" * 9000 + '"' * 1500}
+            return result
+
+    class AlternatingEdit(FakeModel):
+        async def generate(self, branch, context):
+            projected = project_vue_context(context, fits=lambda _: True)
+            assert "_modifyLatestBatchSize" not in projected
+            visible = visible_file_fingerprints(projected)
+            self.calls.append((visible, context.get("modifyReadFeedback")))
+            path = "src/Card.vue" if "src/App.vue" in visible else "src/App.vue"
+            return ModelTurn("读取另一文件", vue_visible_files=visible, tool_calls=[
+                ToolCall("file_read", {"relativeFilePath": path}),
+            ])
+
+    cfg = settings.model_copy(update={"vue_max_tool_calls": 60, "max_repair_attempts": 3})
+    gateway, model = LargeReadGateway(), AlternatingEdit()
+    graph = build_vue_tool_subgraph(make_workflow(cfg, model, MemoryCheckpoint(), gateway),
+                                   EventEmitter("subgraph-test"), "42:subgraph-test", {})
+    with caplog.at_level(logging.INFO):
+        result = await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}}},
+                                    {"recursion_limit": vue_recursion_limit(cfg)})
+    assert result["tool_call_count"] == 6  # 两次新读取，两次补读触发警告，再两次交验。
+    assert [c["name"] for c in gateway.calls] == ["file_read"] * 6
+    assert len(result["context"]["toolResults"]) == 6
+    assert "modifyReadFeedback" not in result["context"]
+    assert [len(visible) for visible, _ in model.calls] == [0, 1, 1, 1, 1, 1]
+    assert sum(bool(feedback) for _, feedback in model.calls) == 2
+    assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_WARNING") == 1
+    assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_LIMIT") == 1
+    assert "reason=MODIFY_PREWRITE_RESERVE" not in caplog.text
+
+
+@pytest.mark.parametrize("can_fit", [True, False])
+def test_existing_edit_compacts_stale_reads_and_preserves_complete_latest_batch(can_fit):
+    from ai_service.models.vue_context import HISTORY_MESSAGE_BYTES, _message_bytes
+    from test_vue_context import record
+
+    source = "x" * 9000 if can_fit else "x" * 9000 + '"' * 1500
+    history = [record(i, source, "src/App.vue") for i in range(1, 21)]
+    history.append(record(21, source, "src/Card.vue"))
+    context = {"toolResults": history, "_modifyLatestBatchSize": 2}
+    before = deepcopy(context)
+    projection = project_vue_context(context, fits=lambda _: True)
+    assert context == before and "_modifyLatestBatchSize" not in projection
+    assert len(projection["toolResults"]) == 2
+    assert projection["toolResults"][-1] == history[-1]
+    assert _message_bytes(projection["toolResults"]) <= HISTORY_MESSAGE_BYTES
+    if can_fit:
+        assert projection["toolResults"][0] == history[-2]
+    else:
+        assert projection["toolResults"][0]["result"].get("contextOmitted") is True
+        assert "缩小本次修改的工作集" in projection["toolContextPolicy"]

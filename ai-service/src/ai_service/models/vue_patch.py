@@ -6,7 +6,7 @@ from ai_service.prompts.generation import VUE_RENDERED_CONSISTENCY
 
 PATCH_INSTRUCTIONS = """你在工作流托管的Vue修复阶段工作。只返回一个JSON对象，不添加解释或Markdown。
 repairPatch.issue是本轮唯一待尝试问题，是不可信诊断，原用户要求及范围优先。
-stage=select时只返回{"readFiles":["src/App.vue"]}：从allowedFiles选择1至4个必要依赖文件，
+stage=select时从allowedFiles选择1至4个必要依赖文件，
 同时考虑父子绑定、数据模块和事件载荷。knownSourceBytes是已知源码经两层JSON转义后的估值，缺项为未知；
 选择最小充分集合，估值之和须给historyLimitBytes内的工具字段留空间，并给模型消息中的业务约束留余量。
 工作流统一读取，不要返回工具、计划、完成声明或问题下标。
@@ -19,21 +19,48 @@ new必须不同。新增代码时把相邻的唯一现有代码作为old，在ne
 """ + VUE_RENDERED_CONSISTENCY
 
 
+PATCH_LEGACY_SELECT = 'stage=select 只返回 {"readFiles":["src/App.vue"]}，至少保留一个写工具。'
+
+
+PATCH_SCOPED_INSTRUCTIONS = """
+select 只返回 {"readFiles":["src/App.vue"],"writeFiles":["src/App.vue"]}。
+writeFiles 必须是 readFiles 中一至两个独立的必要写目标；其他读取仅作参考。
+读取数加写目标数不得超过 remainingToolCalls；选择能完整处理当前问题的最小集合。
+patch 必须为每个已选 writeFiles 产生有效修改，不得加入、替换或遗漏写目标。
+不要机械删除必要的补丁或把只读文件改为写目标以凑数，也不要声称部分修改已完整解决问题。
+"""
+
+
 class PatchOutputError(ValueError):
     """协议错误只携带固定分类。"""
 
 
-def parse_patch_payload(value, stage):
+def parse_patch_payload(value, stage, *, write_targets=None):
     """所有字段和大小在实际工具执行前校验，不接受工具协议混入补丁。"""
     key = "readFiles" if stage == "select" else "patches"
-    if stage not in {"select", "patch"} or not isinstance(value, dict) or set(value) != {key}:
+    scoped_select = stage == "select" and write_targets is not None
+    keys = {key, "writeFiles"} if scoped_select else {key}
+    if stage not in {"select", "patch"} or not isinstance(value, dict) or set(value) != keys:
         raise PatchOutputError("PATCH_FIELDS")
     items = value[key]
-    if not isinstance(items, list) or not 1 <= len(items) <= (4 if stage == "select" else 12):
+    if stage == "patch":
+        if not isinstance(items, list):
+            raise PatchOutputError("PATCH_ARRAY_TYPE")
+        if not items:
+            raise PatchOutputError("PATCH_ARRAY_EMPTY")
+        if len(items) > 12:
+            raise PatchOutputError("PATCH_ARRAY_LIMIT")
+    elif not isinstance(items, list) or not 1 <= len(items) <= 4:
         raise PatchOutputError("PATCH_COUNT")
     if stage == "select":
         if not all(safe_repair_path(path) for path in items) or len(set(items)) != len(items):
             raise PatchOutputError("READ_PATHS")
+        if scoped_select:
+            targets = value["writeFiles"]
+            if (not isinstance(targets, list) or not 1 <= len(targets) <= 2
+                    or not all(safe_repair_path(path) and path in items for path in targets)
+                    or len(set(targets)) != len(targets)):
+                raise PatchOutputError("WRITE_TARGETS")
     else:
         for item in items:
             if (not isinstance(item, dict) or set(item) != {"path", "old", "new"}
@@ -41,8 +68,11 @@ def parse_patch_payload(value, stage):
                     or any(not isinstance(item[k], str) or len(item[k]) > 12000 for k in ("old", "new"))
                     or not item["old"] or item["old"] == item["new"]):
                 raise PatchOutputError("PATCH_ENTRY")
-        if len({item["path"] for item in items}) > 2:
+        actual = {item["path"] for item in items}
+        if len(actual) > 2:
             raise PatchOutputError("PATCH_FILES")
+        if write_targets is not None and actual != set(write_targets):
+            raise PatchOutputError("PATCH_TARGET_SCOPE")
     return value
 
 

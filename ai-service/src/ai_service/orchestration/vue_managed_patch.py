@@ -23,7 +23,13 @@ _PATCH_FEEDBACK = {
     "PATCH_SYNTAX": "候选存在语法错误，本批未写入。核对完整 SFC 标签、脚本及模板表达式，返回修正后的精确补丁。",
     "PATCH_JSON": "返回一个合法 JSON 对象，正确转义引号和换行。",
     "PATCH_FIELDS": "使用当前阶段要求的顶层字段，删除所有额外字段。",
-    "PATCH_COUNT": "返回非空数组，select 最多四个文件，patch 最多十二项替换。",
+    "PATCH_COUNT": "readFiles 必须是包含一至四个文件的数组。",
+    "PATCH_ARRAY_TYPE": "patches 必须是 JSON 数组，而不是对象、字符串或 null。",
+    "PATCH_ARRAY_EMPTY": "patches 不得为空；请提供实际改变源码的精确替换。",
+    "PATCH_ARRAY_LIMIT": "patches 最多十二项；合并相邻可唯一匹配的替换，不要机械删除必要改动。",
+    "WRITE_TARGETS": "writeFiles 必须包含 readFiles 中一至两个互不重复的路径。",
+    "WRITE_TARGET_BUDGET": "读取数加写目标数不得超过剩余工具额度，请缩小读取集合。",
+    "PATCH_TARGET_SCOPE": "patches 必须恰好覆盖已声明的 writeFiles；其他读取文件只作依赖，不得写入。",
     "READ_PATHS": "readFiles 只使用清单中的唯一相对路径。",
     "READ_SET_TOO_LARGE": "已选文件按已知源码大小估算超出读取预算。仍处理当前问题，只选最小必要的文件集合，并为工具字段留出空间。",
     "PATCH_ENTRY": "每项只含 path、old、new。新增代码时使用非空的现有片段作 old，并在 new 中保留该片段后插入新代码。",
@@ -36,7 +42,7 @@ _PATCH_FEEDBACK = {
 
 def initial_managed_patch(work, sizes):
     return {"issues": work["issues"], "manifest": work["manifest"], "issue_index": 0,
-            "stage": "select", "read_files": [], "sources": {}, "source_sizes": dict(sizes)}
+            "stage": "select", "read_files": [], "write_files": [], "sources": {}, "source_sizes": dict(sizes)}
 
 
 def create_managed_patch_nodes(workflow, emitter, thread_id):
@@ -54,6 +60,9 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
             "allowedFiles": list(managed["manifest"]), "readFiles": list(managed["read_files"]),
             "remainingToolCalls": workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0),
         }
+        # 缺私有字段的在途旧检查点保持原协议，不在补丁阶段猜测写目标。
+        if "write_files" in managed:
+            context["repairPatch"]["writeFiles"] = list(managed["write_files"])
         if managed["stage"] == "patch":
             # 托管批次的成功读取连续追加，检查点历史仍由原工具循环保存。
             context["toolResults"] = state["vue_tool_results"][-len(managed["read_files"]):]
@@ -88,18 +97,21 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
             if (turn.get("vue_output_invalid") or turn.get("tool_calls") or turn.get("file_plan")
                     or turn.get("repair_plan") is not None or turn.get("completed_issue_index") is not None):
                 raise PatchOutputError(turn.get("repair_patch_output_reason") or "PROTOCOL_OR_LIMIT")
-            payload = parse_patch_payload(turn.get("repair_patch"), managed["stage"])
+            targets = managed.get("write_files")
+            payload = parse_patch_payload(turn.get("repair_patch"), managed["stage"], write_targets=targets)
             if managed["stage"] == "select":
                 paths = payload["readFiles"]
                 if not set(paths) <= set(managed["manifest"]):
                     raise ValueError("读取范围错误")
-                if len(paths) >= remaining:
-                    raise ValueError("读取没有保留写额度")
+                if len(paths) + (len(payload["writeFiles"]) if targets is not None else 1) > remaining:
+                    raise PatchOutputError("WRITE_TARGET_BUDGET")
                 # 已知估值已超限时，整批退回当前问题的选择阶段，避免消耗读取额度。
                 if estimate_managed_read_bytes(paths, managed.get("source_sizes", {})) > HISTORY_MESSAGE_BYTES:
                     raise PatchOutputError("READ_SET_TOO_LARGE")
                 calls = [{"name": "file_read", "arguments": {"relativeFilePath": path}} for path in paths]
                 managed.update(read_files=list(paths), sources={}, stage="read")
+                if targets is not None:
+                    managed["write_files"] = list(payload["writeFiles"])
             else:
                 calls = patch_tools(payload, managed["sources"])
                 if len(calls) > remaining:
@@ -143,24 +155,25 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
                 raise ValueError("VUE_REPAIR_PLAN_INVALID: 托管修复响应不符合当前阶段、范围或精确补丁要求") from None
             # 丢弃本轮局部阶段推进，纠偏次数跨合法轮次保留。
             loop = deepcopy(state["vue_loop"])
-            if reason == "PATCH_FILES" and loop["managed_patch"]["stage"] == "patch":
-                # 放弃整批旧响应，在同一批完整读取上重新生成，不自动裁掉多余写目标。
-                loop["managed_patch"]["feedback"] = (
-                    "上一轮补丁因不同写目标超过两个，整批未执行。仍处理当前问题，不重新选择或读取文件。"
-                    "从已完整读取的文件中选择一到两个必须修改的文件，其余仅作为只读依赖。"
-                    "重新生成完整的 JSON 对象，仅含 patches（最多十二条精确替换）；"
-                    "每条只含 path、old、new，所有 path 去重后最多两个。"
-                    "old 非空且按顺序应用时唯一匹配，new 须产生实际变化。"
-                    "先按实际修复需要选定写目标，不要从上一轮补丁中机械删除第三个文件。"
+            managed_retry = loop["managed_patch"]
+            scoped = "write_files" in managed_retry
+            if reason in {"PATCH_FILES", "PATCH_TARGET_SCOPE"} and managed_retry["stage"] == "patch":
+                target_rule = ("为全部已声明的 writeFiles 提供替换，其他文件仅作只读依赖。" if scoped else
+                               "从已读文件中选择一到两个必须修改的文件，其余仅作只读依赖。")
+                managed_retry["feedback"] = (
+                    "上一轮因写目标范围不符，整批未执行。不重新选择或读取文件。" + target_rule +
+                    "重新生成完整 JSON 对象，仅含 patches（最多十二条精确替换）。"
+                    "每条只含 path、old、new；old 非空且唯一匹配，new 须产生实际变化。"
+                    "不能机械删除必要的补丁来通过校验。"
                 )
             else:
-                loop["managed_patch"]["feedback"] = (
-                    "上一轮未执行。select仅返回清单内1至4个唯一readFiles，并至少保留一个写工具；"
-                    "patch仅返回patches，最多两个已读文件，old非空且在依次替换时恰好出现一次，new须产生实际变化。"
-                    "禁止工具、计划、问题下标和完成声明，所有内容必须匹配当前阶段及剩余额度。"
+                stage_rule = (
+                    "仅返回 readFiles 和 writeFiles，为全部写目标预留工具额度。" if scoped else
+                    "仅返回 readFiles，至少预留一个写工具。"
+                ) if managed_retry["stage"] == "select" else (
+                    "仅返回 patches；old 在依次替换时恰好出现一次，new 须产生实际变化。"
                 )
-                if reason in _PATCH_FEEDBACK:
-                    loop["managed_patch"]["feedback"] += _PATCH_FEEDBACK[reason]
+                managed_retry["feedback"] = "上一轮未执行。" + stage_rule + _PATCH_FEEDBACK.get(reason, "")
             if reason == "PATCH_SYNTAX":
                 loop["managed_patch"]["feedback"] += "位置：" + "; ".join(
                     f'{issue["file"]}:{issue["line"]}:{issue["column"]} {issue["kind"]}' for issue in syntax_issues)
@@ -214,6 +227,8 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
             else:
                 next_step = "managed_model"
             managed.update(stage="select", read_files=[], sources={})
+            if "write_files" in managed:
+                managed["write_files"] = []
             loop.update(pending_tools=[], tool_cursor=0, batch_has_successful_write=False, next_step=next_step)
         return {"vue_loop": loop}
 

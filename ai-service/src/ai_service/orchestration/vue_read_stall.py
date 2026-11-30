@@ -22,6 +22,7 @@ def record_visible_read(loop, item, history):
         normalize = lambda value: str(PurePosixPath(value.replace("\\", "/"))) if isinstance(value, str) else value
     if isinstance(path, str):
         path = normalize(path)
+    omitted_unchanged = False
     if is_complete_file_read(item):
         fingerprint = file_content_fingerprint(item["result"]["content"])
         if progress["visible_files"].get(path) == fingerprint:
@@ -31,9 +32,18 @@ def record_visible_read(loop, item, history):
                  and normalize(old["arguments"]["relativeFilePath"]) == path
                  and file_content_fingerprint(old["result"]["content"]) == fingerprint for old in history):
             progress["omitted_reread_count"] += 1
+            if loop.get("modify_batch_context_enabled") and loop.get("modify_visibility_known"):
+                # 只有最近一次同路径操作仍是同份完整源码才累计；不能跨未知结果或内容变化。
+                latest = next((old for old in reversed(history)
+                    if normalize(old.get("arguments", {}).get("relativeFilePath")) == path), {})
+                omitted_unchanged = is_complete_file_read(latest) and (
+                    file_content_fingerprint(latest["result"]["content"]) == fingerprint)
     elif item.get("tool") in {"file_write", "file_modify", "file_delete"}:
         # 同批后续工具还使用先前模型消息；写入后不能继续把旧指纹视为有效。
         progress["visible_files"].pop(path, None)
+    if loop.get("modify_batch_context_enabled"):
+        progress["modify_omitted_read_streak"] = (
+            loop.get("modify_omitted_read_streak", 0) + 1 if omitted_unchanged else 0)
     return progress
 
 

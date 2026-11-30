@@ -78,6 +78,10 @@ class VueLoopProgress(TypedDict):
     initial_confirmed_files: list[str]
     initial_visible_repeats: int
     latest_batch_size: int
+    modify_batch_context_enabled: bool
+    modify_visibility_known: bool
+    modify_omitted_read_streak: int
+    modify_omitted_batches: int
 
 
 class VueLoopState(RepairState, total=False):
@@ -157,6 +161,8 @@ def create_vue_loop_nodes(
                 "version": 1, "sources": loop.get("dependency_sources", {}),
                 "latestBatchSize": loop.get("latest_batch_size", 0),
             }
+        if loop.get("modify_batch_context_enabled", False):
+            model_context["_modifyLatestBatchSize"] = loop.get("latest_batch_size", 0)
         if loop.get("repair_work"):
             model_context["repairWork"] = repair_work_payload(loop["repair_work"])
         if loop.get("modify_prewrite_warning", False) and not loop.get("successful_write", False):
@@ -187,7 +193,8 @@ def create_vue_loop_nodes(
         serialized = asdict(turn)
         visibility = serialized.pop("vue_visible_files", None)
         return {"vue_loop": {**loop, "turn": serialized,
-                             "visible_files": dict(visibility) if isinstance(visibility, dict) else {}}}
+                             "visible_files": dict(visibility) if isinstance(visibility, dict) else {},
+                             "modify_visibility_known": isinstance(visibility, dict)}}
 
     async def validate_turn(state: VueLoopState):
         workflow._raise_if_cancelled(thread_id)
@@ -363,7 +370,7 @@ def create_vue_loop_nodes(
             loop["next_step"] = "execute_tool"
         else:
             batch = loop["pending_tools"]
-            if loop.get("dependency_context_enabled", False):
+            if loop.get("dependency_context_enabled", False) or loop.get("modify_batch_context_enabled", False):
                 # 只在整批真实工具完成后更新；部分执行的checkpoint不推断新批次已结束。
                 loop["latest_batch_size"] = len(batch)
             if loop.get("repair_work"):
@@ -390,19 +397,27 @@ def create_vue_loop_nodes(
                     if loop.get("visible_repeat_total", 0) - loop.get("prewrite_warning_visible_total", 0) >= 4:
                         log_budget(state, loop, reason="PREWRITE_READ_STALLED")
                         raise ValueError("VUE_REPAIR_READ_STALLED: 修复持续重复读取且尚未成功写入，本轮已停止")
+            if loop.get("modify_batch_context_enabled", False):
+                # 含新信息、非读取或不完整结果的批次不能累计；旧检查点从零起算。
+                loop["modify_omitted_batches"] = (
+                    loop.get("modify_omitted_batches", 0) + 1
+                    if batch and loop.get("modify_omitted_read_streak", 0) >= len(batch) else 0)
             modify_action = existing_edit_prewrite_action(
                 state, loop, enabled=modify_budget_guard and node == "vue_agent",
                 max_tools=workflow.settings.vue_max_tool_calls, max_repairs=workflow.settings.max_repair_attempts,
             )
             if modify_action is not None:
-                if modify_action == "warn":
-                    loop.update(modify_prewrite_warning=True,
+                warning = modify_action in {"warn", "omitted_warn"}
+                if warning:
+                    loop.update(modify_prewrite_warning=True, modify_omitted_batches=0,
                                 modify_prewrite_warning_visible_total=loop.get("visible_repeat_total", 0))
                 reason = {"warn": "MODIFY_PREWRITE_READ_WARNING", "repeat": "MODIFY_PREWRITE_READ_LIMIT",
+                          "omitted_warn": "MODIFY_PREWRITE_OMITTED_WARNING",
+                          "omitted_limit": "MODIFY_PREWRITE_OMITTED_LIMIT",
                           "reserve": "MODIFY_PREWRITE_RESERVE"}[modify_action]
                 log_budget(state, loop, reason=reason)
                 loop.update(pending_tools=[], tool_cursor=0, batch_has_successful_write=False,
-                            next_step="model_turn" if modify_action == "warn" else "finish")
+                            next_step="model_turn" if warning else "finish")
                 return {"vue_loop": loop}
             if budget_guard:
                 batch = loop["pending_tools"]
