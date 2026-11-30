@@ -239,7 +239,7 @@ Python AI_SERVICE_INTERNAL_BEARER_TOKEN
 - `AI_SERVICE_PROMPT_REWRITE_POLICY` 默认 `always`；可选 `conservative` 为完整识别的已有页面单项修改省去辅助摘要，标记 `skipped/SIMPLE_EDIT`、brief 为 null，不能计为重写成功。原文、输入审核、生成预算、规则和工具边界不变。`rewrite_policy_evaluation` 仅做离线分类和预计调用比较，不调用真实模型；开发/诊断集不得重新称为未见过的独立集，默认策略需有真实产物证据再决定推广。
 - 结构化编辑使用可选顶层 `editIntent`，严格四字段并核对 canonical 原文，不能信任 metadata 同名字段。`AI_SERVICE_STRUCTURED_EDIT_ENABLED=true` 默认省去有效单属性编辑的辅助重写，标为 `skipped/STRUCTURED_EDIT`；重写总开关优先。要求已有产物，Vue 还要求有界清单可见页面源码；不代表服务端验证了 DOM 唯一性或产物可构建。前端提交前复核当前 iframe/document/URL、元素连接及唯一定位，保留普通自由输入路径。
 - 前端规则开启时，有效顶层结构化意图追加 `structured-edit-scope@1`；当前产物是保留基线，历史需求不作为待补做清单。生成、审查和修复共用准备结果，不能把规则存在视为修改范围已通过验收。PostgreSQL 状态摘要允许可选准备诊断并再次投影。
-- 单 Reviewer 使用严格 JSON verdict/issues，最多四条白名单问题；拒绝证据和建议仅作为有界、不可信修复反馈。日志只记录判定、大小、结束原因、问题数和固定问题码，不输出理由正文。正式 Vue 单审查的白名单格式错误默认对同候选纠偏一次，默认 text，可选 json_object，仍以本地严格校验为准。截断、调用错误和取消沿原路径；旧注入模型布尔兼容不代表真实供应商仍接受裸 PASS。
+- 单 Reviewer 使用严格 JSON verdict/issues，最多四条白名单问题；拒绝证据和建议仅作为有界、不可信修复反馈。日志只记录判定、大小、结束原因、问题数和固定问题码，不输出理由正文。正式 Vue 单审查的白名单格式错误默认对同候选纠偏一次，字段过长、空文本及问题数量超限使用固定诊断和定向提示，默认 text，可选 json_object，仍以本地严格校验为准。截断、调用错误和取消沿原路径；旧注入模型布尔兼容不代表真实供应商仍接受裸 PASS。
 - `fail_quality` 区分 `ARTIFACT_VALIDATION_FAILED`、构建错误和 `QUALITY_REVIEW_FAILED`，保留原修复预算。`review_diagnostics` 仅留验证子图，按严格白名单投影到 PostgreSQL 状态摘要和节点旁路；只存阶段、判定、阻断数和问题码，非白名单多审查代码映射 UNCLASSIFIED。新候选清空旧诊断，不进入父图/修复模型/公共事件；终态图清理不删除原 TTL 内的摘要，不能据此还原完整 Reviewer 理由。
 - 正式 Vue 单审查需显式传入生成类型；适配器只投影原文/有限用户历史、基线、图片、editIntent、准备结果及验证/构建摘要，当前 artifact 为新快照。不要把旧工具源码、规划/格式反馈重新混入审查，也不要因此删除生成/修复的持久化工具历史。单/多 Reviewer 核对组件 props、事件与 v-model；这些提示不是确定性语义门禁，不能据 PASS 声称浏览器交互已通过。
 - 产生 `REPAIR_NO_PROGRESS` 的无进展指纹只在验证子图保留。静态原文重复、或 Vue 明确完整的非空源码快照重复时，以该错误提前终止，含 A→B→A；不增加修复/工具预算。Vue 单/多 Reviewer 首轮成功构建后都读取快照，截断快照不得用于源码未变证明。内容变化不是质量进步，快照不是全工程证明；不实现语义去重、自动恢复或 Vue 回滚。
