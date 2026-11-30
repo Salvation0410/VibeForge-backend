@@ -41,6 +41,8 @@ def build_vue_tool_subgraph(workflow, emitter, thread_id, terminal, *, node="vue
         # 只在正式首次生成保留已确认的依赖全文；修复/普通修改/legacy不改变既有工作集协议。
         progress["dependency_context_enabled"] = (node == "vue_agent" and not legacy
             and context.get("currentArtifact", {}).get("exists") is False)
+        progress["modify_batch_context_enabled"] = (node == "vue_agent" and not legacy
+            and context.get("currentArtifact", {}).get("exists") is True)
         progress["dependency_sources"] = {}
         progress.update(initial_handoff_enabled=progress["dependency_context_enabled"],
                         initial_confirmed_files=[], initial_visible_repeats=0)

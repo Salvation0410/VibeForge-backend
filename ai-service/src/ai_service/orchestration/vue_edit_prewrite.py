@@ -5,7 +5,7 @@ from ai_service.orchestration.vue_read_stall import phase_has_successful_write
 
 
 MODIFY_READ_FEEDBACK = (
-    "本阶段已连续重复读取当前消息中完整可见且未变化的源码。请利用最新结果完成用户要求的最小有效修改，"
+    "本阶段反复读取未变化的源码，部分依赖可能因预算未同时显示。请缩小工作集，利用当前完整结果完成最小有效修改，"
     "确实缺少必要依赖时才读取新文件；不要为确认重复读取，也不要制造无效写入。完成后交回构建与审查。"
 )
 
@@ -30,6 +30,8 @@ def existing_edit_prewrite_action(state, loop, *, enabled, max_tools, max_repair
     # 省略补读、新文件同样消耗额度；不依赖重复可见性也能为后续修复保留机会。
     if max_tools - state.get("tool_call_count", 0) <= NEXT_REPAIR_TOOL_RESERVE:
         return "reserve"
+    if loop.get("modify_omitted_batches", 0) >= 2:
+        return "omitted_limit" if loop.get("modify_prewrite_warning", False) else "omitted_warn"
     if loop.get("visible_repeat_count", 0) < 4:
         return None
     if not loop.get("modify_prewrite_warning", False):
