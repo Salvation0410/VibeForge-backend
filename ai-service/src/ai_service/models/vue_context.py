@@ -71,6 +71,15 @@ def source_message_bytes(content: str) -> int:
     return _message_bytes(content, errors="surrogatepass") - _message_bytes("")
 
 
+def estimate_managed_read_bytes(paths: list[str], source_sizes: dict[str, int]) -> int:
+    """估算已选读取的最小封装和已知源码，读取后仍以真实结果为准。"""
+    envelope = [{"toolCallId": "", "tool": "file_read", "arguments": {"relativeFilePath": path},
+                 "result": {"content": ""}} for path in paths]
+    # 未知大小只计固定封装，避免把缺少估值的旧检查点误判为超限。
+    known_sizes = (source_sizes.get(path) for path in paths)
+    return _message_bytes(envelope) + sum(size for size in known_sizes if type(size) is int and size >= 0)
+
+
 def project_managed_patch_context(
     context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any]:
