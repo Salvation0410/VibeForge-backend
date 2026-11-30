@@ -777,12 +777,207 @@ function staticBootstrap(root, compiler, html) {
   } catch { return false }
 }
 
+
+const evidencePath = value => /^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:vue|js)$/.test(value) &&
+  value.length <= 180 && !value.split('/').some(part => part === '.' || part === '..')
+
+function analyzeDuplicateIds(files, compiler, bootstrap, partial = false) {
+  const result = { version: 2, issues: [], checkedNodes: 0, skippedSubtrees: 0, truncated: Boolean(partial), reason: 'NONE' }
+  if (partial || files.length > LIMITS.files) return { ...result, truncated: true, reason: 'INCOMPLETE' }
+  if (!bootstrap) return { ...result, reason: 'UNSUPPORTED_BOOTSTRAP' }
+  if (!files.some(file => file.path === 'src/App.vue')) return { ...result, reason: 'NO_APP_TEMPLATE' }
+  const descriptions = new Map(files.map(file => [file.path, describe(file, compiler)]))
+  const seen = new Map(), active = new Set(), issues = result.issues
+  let visitedNodes = 0
+  const skip = () => { result.skippedSubtrees++ }
+  const limit = () => { result.truncated = true; result.reason = 'SCAN_LIMIT' }
+  function unsupported(prop, node) {
+    if (prop.type === 6) return false
+    if (prop.type !== 7) return true
+    if (prop.name === 'bind') return !prop.arg?.isStatic ||
+      // .camel 等写法可能成为 DOM 覆盖属性；保守归一化，不把被覆盖的内部节点当同屏证据。
+      ['id', 'is', 'innerhtml', 'textcontent'].includes(normalizeProp(prop.arg.content).toLowerCase())
+    // 静态事件监听不改变模板挂载关系；对象展开/动态事件可能带运行时指令，继续保守跳过。
+    if (prop.name === 'on') return !prop.arg?.isStatic
+    // 原生表单的静态 v-model 仅同步值，不覆盖字面 ID；组件模型及动态参数不在本轮范围。
+    if (prop.name === 'model') return node.tagType !== 0 || !['input', 'select', 'textarea'].includes(node.tag) || Boolean(prop.arg)
+    return true
+  }
+  function visit(node, file, imports) {
+    if (visitedNodes >= 6000 || issues.length === LIMITS.issues) { limit(); return }
+    visitedNodes++
+    if (node.type === 0) {
+      for (const child of node.children) visit(child, file, imports)
+      return
+    }
+    if (node.type !== 1) return
+    if (![0, 1].includes(node.tagType)) { skip(); return }
+    // 仅收集无条件路径。未知子树不影响独立兄弟节点已经确定的同屏关系。
+    if (node.props.some(prop => unsupported(prop, node)) ||
+        node.props.some(prop => prop.type === 6 && prop.name === 'is')) { skip(); return }
+    if (node.tagType === 0 && ['template', 'noscript', 'iframe'].includes(node.tag.toLowerCase())) { skip(); return }
+    if (node.tagType === 1) {
+      // 组件传入的 id 可能覆盖单根节点 ID，跳过该调用实例。
+      if (node.props.some(prop => prop.type === 6 && prop.name === 'id')) { skip(); return }
+      // Vue 内建组件优先于同名导入；别名大小写有歧义时不按导入顺序猜测实际渲染文件。
+      if (['transition', 'transition-group', 'keep-alive', 'teleport', 'suspense'].includes(kebab(node.tag))) { skip(); return }
+      const candidates = [...imports.keys()].filter(name => kebab(name) === kebab(node.tag))
+      const target = candidates.length === 1 ? imports.get(candidates[0]) : null
+      if (!target || node.children.some(child => child.type !== 2 || child.content.trim())) { skip(); return }
+      visitFile(target)
+      return
+    }
+    result.checkedNodes++
+    const id = node.props.find(prop => prop.type === 6 && prop.name === 'id')?.value?.content
+    if (id && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(id)) {
+      const first = seen.get(id)
+      if (!first) seen.set(id, file)
+      // 同路径的两处也可能重复，例如同一静态组件被挂载两次。
+      else if (!issues.some(issue => issue.symbol === id)) issues.push({ file: first, relatedFile: file, symbol: id })
+    }
+    for (const child of node.children) visit(child, file, imports)
+  }
+  function visitFile(file) {
+    if (!evidencePath(file) || active.has(file)) { skip(); return }
+    if (active.size >= 8) { skip(); limit(); return }
+    const description = descriptions.get(file)
+    if (!description?.template || description.scriptAst.some(statement =>
+      statement.type.startsWith('Export') || (statement.type === 'ImportDeclaration' && statement.source.value === 'vue-router'))) { skip(); return }
+    active.add(file)
+    visit(description.template, file, description.imports)
+    active.delete(file)
+  }
+  visitFile('src/App.vue')
+  return result
+}
+
+function duplicateIds(files, compiler, bootstrap) {
+  // 旧纯函数调用者仍仅消费证据；CLI使用版本化覆盖摘要，零证据不代表全覆盖。
+  return analyzeDuplicateIds(files, compiler, bootstrap).issues
+}
+
+function missingExports(files, compiler, readSource) {
+  const issues = [], checked = new Map()
+  for (const file of files) {
+    const description = describe(file, compiler)
+    if (!description || !evidencePath(file.path)) continue
+    for (const statement of description.scriptAst) {
+      if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') continue
+      const source = statement.source.value
+      // 只处理 src 内有明确 .js 文件的相对路径，排除别名、查询和目录解析。
+      if (!/^\.{1,2}\/[A-Za-z0-9_./-]+$/.test(source) || (path.posix.extname(source) && !source.endsWith('.js'))) continue
+      const base = path.posix.normalize(path.posix.join(path.posix.dirname(file.path), source))
+      const target = base.endsWith('.js') ? base : `${base}.js`
+      if (!target.startsWith('src/') || !evidencePath(target)) continue
+      if (!checked.has(target)) {
+        if (checked.size >= LIMITS.files) return issues
+        const content = readSource(target)
+        let names = null
+        if (content !== null && content.length <= LIMITS.chars) {
+          try {
+            const statements = compiler.babelParse(content, { sourceType: 'module' }).program.body
+            names = new Set()
+            for (const item of statements) {
+              if (item.type === 'ExportDefaultDeclaration') continue
+              if (item.type === 'ExportAllDeclaration' || (item.type === 'ExportNamedDeclaration' && item.source)) { names = null; break }
+              if (item.type !== 'ExportNamedDeclaration') continue
+              for (const spec of item.specifiers) names.add(spec.exported.name ?? spec.exported.value)
+              const decl = item.declaration
+              if (!decl) continue
+              if (decl.id?.name) names.add(decl.id.name)
+              else if (decl.type === 'VariableDeclaration' && decl.declarations.every(d => d.id.type === 'Identifier')) {
+                for (const d of decl.declarations) names.add(d.id.name)
+              } else { names = null; break }
+            }
+          } catch { names = null }
+        }
+        checked.set(target, names)
+      }
+      const names = checked.get(target)
+      if (!names) continue
+      for (const spec of statement.specifiers) {
+        const symbol = spec.imported?.name
+        if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type' && symbol !== 'default' &&
+            /^[$A-Za-z_][$A-Za-z_0-9]{0,79}$/.test(symbol || "") && !names.has(symbol) &&
+            !issues.some(issue => issue.file === file.path && issue.relatedFile === target && issue.symbol === symbol)) {
+          issues.push({ file: file.path, relatedFile: target, symbol })
+          if (issues.length === LIMITS.issues) return issues
+        }
+      }
+    }
+  }
+  return issues
+}
+
+// 写前整批解析：不读取原文件，不加载配置或执行候选模块；无法覆盖的语法显式不可用。
+function analyzePatchSyntax(candidates, compiler) {
+  const unavailable = { version: 1, status: 'unavailable', issues: [] }
+  if (!Array.isArray(candidates) || !candidates.length || candidates.length > 2) return unavailable
+  const issues = [], seen = new Set()
+  function record(file, kind, errors, offset = 0) {
+    for (const error of errors) {
+      if (issues.length === 4) break
+      const loc = error.loc?.start ?? error.loc ?? { line: error.line, column: error.column }
+      issues.push({ file, kind, line: Math.min(12001, Math.max(1, (loc?.line ?? 1) + offset)),
+        column: Math.min(12001, Math.max(1, (loc?.column ?? (kind === 'SCRIPT' ? 0 : 1)) + (kind === 'SCRIPT' ? 1 : 0))) })
+    }
+  }
+  for (const item of candidates) {
+    if (!item || Object.keys(item).length !== 2 || typeof item.path !== 'string' || item.path.length > 180 ||
+        !/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(item.path) || item.path.split('/').some(p => p === '.' || p === '..') ||
+        seen.has(item.path) || typeof item.content !== 'string' || item.content.length > 12000) return unavailable
+    seen.add(item.path)
+    if (item.path.endsWith('.vue')) {
+      const parsed = compiler.parse(item.content, { filename: item.path })
+      record(item.path, 'SFC', parsed.errors)
+      if (parsed.errors.length) continue
+      const descriptor = parsed.descriptor
+      if (descriptor.customBlocks.length || [descriptor.script, descriptor.scriptSetup].some(b => b && (b.src || (b.lang && !['js', 'ts'].includes(b.lang)))) || descriptor.styles.some(b => b.src || (b.lang && b.lang !== 'css')) ||
+          (descriptor.template && (descriptor.template.src || (descriptor.template.lang && descriptor.template.lang !== 'html')))) return unavailable
+      for (const block of [descriptor.script, descriptor.scriptSetup].filter(Boolean)) {
+        try { compiler.babelParse(block.content, { sourceType: 'module', plugins: block.lang === 'ts' ? ['typescript'] : [] }) }
+        catch (error) { record(item.path, 'SCRIPT', [error], block.loc.start.line - 1) }
+      }
+      for (const style of descriptor.styles) {
+        const result = compiler.compileStyle({ source: style.content, filename: item.path, id: 'preflight', scoped: style.scoped })
+        record(item.path, 'STYLE', result.errors, style.loc.start.line - 1)
+      }
+      if (descriptor.template) {
+        const template = compiler.compileTemplate({ source: descriptor.template.content, filename: item.path,
+          id: 'preflight', compilerOptions: { expressionPlugins: descriptor.script?.lang === 'ts' || descriptor.scriptSetup?.lang === 'ts' ? ['typescript'] : [] } })
+        record(item.path, 'TEMPLATE', template.errors, descriptor.template.loc.start.line - 1)
+      }
+    } else if (/\.(js|ts|mjs)$/.test(item.path)) {
+      try { compiler.babelParse(item.content, { sourceType: 'module', plugins: item.path.endsWith('.ts') ? ['typescript'] : [] }) }
+      catch (error) { record(item.path, 'SCRIPT', [error]) }
+    } else if (item.path.endsWith('.css')) {
+      const result = compiler.compileStyle({ source: item.content, filename: item.path, id: 'preflight' })
+      record(item.path, 'STYLE', result.errors)
+    } else return unavailable
+  }
+  return { version: 1, status: issues.length ? 'failed' : 'ok', issues }
+}
+
 if (require.main === module) {
   try {
     const root = path.resolve(process.argv[2])
+    if (process.argv[3] === '--syntax') {
+      const inputPath = process.argv[4]
+      if (fs.statSync(inputPath).size > 300000) throw Error('Candidate limit')
+      process.stdout.write(JSON.stringify(analyzePatchSyntax(JSON.parse(fs.readFileSync(inputPath, 'utf8')), loadCompiler(root))))
+      return
+    }
     const input = collectFiles(root)
     const compiler = input.files.length ? loadCompiler(root) : {}
-    const anchors = process.argv[3] === '--anchors'
+    const mode = process.argv[3]
+    if (mode === '--ids' || mode === '--exports') {
+      const result = mode === '--ids'
+        ? analyzeDuplicateIds(input.files, compiler, !input.truncated && staticBootstrap(root, compiler, collectDocument(root)), input.truncated)
+        : { version: 1, issues: input.truncated ? [] : missingExports(input.files, compiler, file => readBoundedFile(root, file)) }
+      process.stdout.write(JSON.stringify(result))
+      return
+    }
+    const anchors = mode === '--anchors'
     const documentContent = anchors ? collectDocument(root) : null
     const result = process.argv[3] === '--events' ? analyzeEvents(input.files, compiler, input.truncated)
       : anchors ? analyzeAnchors(input.files, compiler, input.truncated, documentContent,
@@ -796,4 +991,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { analyzeFiles, analyzeAnchors, analyzeEvents, collectFiles, collectDocument, staticBootstrap, loadCompiler, LIMITS }
+module.exports = { analyzePatchSyntax, analyzeFiles, analyzeAnchors, analyzeEvents, collectFiles, collectDocument, staticBootstrap, loadCompiler, analyzeDuplicateIds, duplicateIds, missingExports, LIMITS }

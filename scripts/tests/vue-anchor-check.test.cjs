@@ -6,7 +6,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
 const { spawnSync } = require('node:child_process')
-const { analyzeAnchors, loadCompiler, staticBootstrap, collectDocument } = require('../../src/main/resources/vue/component-contract-check.cjs')
+const { analyzeAnchors, duplicateIds, missingExports, loadCompiler, staticBootstrap, collectDocument } = require('../../src/main/resources/vue/component-contract-check.cjs')
 const compiler = loadCompiler(path.resolve(process.env.VUE_CHECK_COMPILER_ROOT || '.'))
 const sfc = (template, script = '') => `<script setup>${script}</script><template>${template}</template>`
 const files = (template, script = '') => [{ path: 'src/App.vue', content: sfc(template, script) }]
@@ -108,4 +108,73 @@ test('真实 Node CLI 读取隔离工程，缺失失败、接线通过、插件�
     assert.ok(path.basename(root).startsWith('vue-anchor-'))
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+const app = 'src/App.vue', child = 'src/Chart.vue'
+const sourceSfc = (path, template, script = '') => ({ path, content: `<script setup>${script}</script><template>${template}</template>` })
+const ids = (template, bootstrap = true) => duplicateIds([
+  sourceSfc(app, template, "import Chart from './Chart.vue'"),
+  sourceSfc(child, '<h3 id="trend-title">趋势</h3>'),
+], compiler, bootstrap)
+
+test('独立动态子树旁仍能诊断父子重复，两个静态实例也可确定重复', () => {
+  assert.deepEqual(ids('<Unknown/><div v-for="n in items" :key="n"/><h2 id="trend-title"/><Chart/>'),
+    [{ file: app, relatedFile: child, symbol: 'trend-title' }])
+  assert.deepEqual(ids('<Chart/><Chart/>'), [{ file: child, relatedFile: child, symbol: 'trend-title' }])
+})
+
+test('保守跳过条件分支、覆盖 ID、惰性模板和未知入口', () => {
+  for (const layout of ['<Chart v-if="show"/><Chart v-else/>', '<Chart :id="value"/>',
+    '<Chart id="override"/>', '<template><Chart/></template>', '<Unknown><Chart/></Unknown>']) {
+    assert.deepEqual(ids(`<h2 id="trend-title"/>${layout}`), [])
+  }
+  assert.deepEqual(ids('<Chart/><Chart/>', false), [])
+})
+
+test('仅为明确缺少的本地具名导出生成证据', () => {
+  const inputs = [sourceSfc(app, '<div/>', "import { overview as stats, orders } from './data/mockData.js'")]
+  const target = 'src/data/mockData.js'
+  const check = source => missingExports(inputs, compiler, file => file === target ? source : null)
+  assert.deepEqual(check('export const orders = []'), [{ file: app, relatedFile: target, symbol: 'overview' }])
+  assert.deepEqual(check('const x = []; export { x as overview }; export function orders() {}'), [])
+  assert.deepEqual(check('export * from "./other.js"'), [])
+  assert.deepEqual(check(null), [])
+})
+
+const { analyzePatchSyntax } = require('../../src/main/resources/vue/component-contract-check.cjs')
+const syntax = candidates => analyzePatchSyntax(candidates, compiler)
+test('写前预检仅解析候选，拒绝错误末标签及脚本和模板表达式', () => {
+  for (const content of ['<template><div></span></template>', '<script setup>const x = </script><template/>', '<template><div>{{ a + }}</div></template>']) {
+    const r = syntax([{ path: 'src/App.vue', content }])
+    assert.equal(r.status, 'failed')
+    assert.ok(r.issues.length > 0 && r.issues.length <= 4)
+    assert.ok(r.issues.every(i => Object.keys(i).sort().join() === 'column,file,kind,line'))
+    assert.ok(!JSON.stringify(r).includes(content))
+  }
+})
+test('第二文件非法也拒绝整批；合法候选不依赖旧文件是否非法', () => {
+  assert.equal(syntax([{path:'src/App.vue',content:'<template><div/></template>'}, {path:'src/data.js',content:'export const x = ;'}]).status, 'failed')
+  assert.equal(syntax([{path:'src/App.vue',content:'<script setup>const x=1</script><template><div>{{x}}</div></template>'}]).status, 'ok')
+  assert.equal(syntax([{path:'src/data.ts',content:'export const x: number = 1'}]).status, 'ok')
+})
+test('未知语言、外部块、重复路径与越界候选不可用', () => {
+  for (const input of [[], [{path:'../App.vue',content:'<template/>'}], [{path:'src/App.vue',content:'<template lang="pug">div</template>'}],
+    [{path:'src/App.vue',content:'<script src="./x.js"/><template/>'}], [{path:'src/a.js',content:'a'},{path:'src/a.js',content:'b'}]]) {
+    assert.equal(syntax(input).status, 'unavailable')
+  }
+})
+test('数据契约夹具固定真实字段及数值/数组形状；语法通过不是字段正确证明', () => {
+  const data = { trendData: [{date:'2026-11-26',value:120}], orders: [{id:'OD001',customer:'张三',status:'pending',items:2,products:[{price:60,quantity:2}]}] }
+  assert.equal(data.trendData[0].sales, undefined)
+  assert.equal(data.orders[0].statusKey, undefined)
+  assert.equal(typeof data.orders[0].items, 'number')
+  assert.equal(data.orders[0].products.reduce((sum,p)=>sum+p.price*p.quantity,0),120)
+  const consumer = '<script setup>const props=defineProps(["order"]);const total=()=>props.order.items.reduce((a,b)=>a+b,0)</script><template><div/></template>'
+  assert.equal(syntax([{path:'src/Details.vue',content:consumer}]).status, 'ok')
+})
+test('普通样式候选可预检，非法 CSS 阻断，预处理器不加载', () => {
+  assert.equal(syntax([{path:'src/main.css',content:'.card { color: red; }'}]).status,'ok')
+  assert.equal(syntax([{path:'src/main.css',content:'.card { color: red;'}]).status,'failed')
+  assert.equal(syntax([{path:'src/App.vue',content:'<template/><style>.card {</style>'}]).status,'failed')
+  assert.equal(syntax([{path:'src/App.vue',content:'<template/><style lang="scss">$color:red</style>'}]).status,'unavailable')
 })

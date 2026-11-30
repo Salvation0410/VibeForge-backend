@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class VueProjectBuilderTest {
+    private static final String SOURCE_OK = "{\"version\":1,\"issues\":[]}";
     private static final String CHECK_OK = "{\"version\":1,\"status\":\"ok\",\"checkedComponents\":1,\"checkedUsages\":1,\"skippedFiles\":0,\"skippedUsages\":0,\"truncated\":false,\"issues\":[]}";
 
     @TempDir
@@ -218,7 +219,7 @@ class VueProjectBuilderTest {
                 Files.writeString(tempDir.resolve("dist/index.html"), "current build");
             }
             return new VueProjectBuilder.CommandResult(0, command.getFirst().equals("node")
-                    ? (command.contains("--anchors") ? VueAnchorCheckTest.OK : command.contains("--events") ? VueEventCheckTest.OK : CHECK_OK) : "ok", "");
+                    ? (command.contains("--ids") ? SOURCE_OK : command.contains("--anchors") ? VueAnchorCheckTest.OK : command.contains("--events") ? VueEventCheckTest.OK : CHECK_OK) : "ok", "");
         });
 
         CompletableFuture<VueBuildResult> first = CompletableFuture.supplyAsync(
@@ -480,4 +481,24 @@ class VueProjectBuilderTest {
                     releaseRoot.toString());
         }
     }
+    @Test
+    void attachesMissingExportOnlyWhenBuildDiagnosticMatchesAstEvidence() throws Exception {
+        Files.writeString(tempDir.resolve("package.json"), "{}");
+        String evidence = """
+                {"version":1,"issues":[{"file":"src/App.vue","relatedFile":"src/data/mockData.js","symbol":"overview"}]}
+                """;
+        for (String symbol : List.of("overview", "different")) {
+            String output = "src/App.vue (32:2): \"" + symbol
+                    + "\" is not exported by \"src/data/mockData.js\", imported by \"src/App.vue\".";
+            var builder = new VueProjectBuilder((directory, command, timeout) -> {
+                if (command.contains("--exports")) return new VueProjectBuilder.CommandResult(0, evidence, "");
+                if (command.contains("install")) return new VueProjectBuilder.CommandResult(0, "", "");
+                return new VueProjectBuilder.CommandResult(2, "", output);
+            });
+            var result = builder.buildProjectDetailed(tempDir.toString());
+            assertEquals("VUE_NPM_BUILD_FAILED", result.errorCode());
+            assertEquals(symbol.equals("overview") ? 1 : 0, result.sourceIssues().size());
+        }
+    }
+
 }

@@ -48,6 +48,17 @@ public class VueProjectBuilder {
     private final ConcurrentHashMap<String, ActiveBuild> activeBuildMap = new ConcurrentHashMap<>();
     private final CommandRunner commandRunner;
 
+    /** 写前检查整批候选，不执行用户模块，也不承诺多文件写入事务。 */
+    public java.util.Map<String, Object> validatePatchCandidates(String projectPath,
+            java.util.List<java.util.Map<String, String>> candidates) {
+        try {
+            return VuePatchSyntaxCheck.verify(new java.io.File(projectPath), commandRunner, candidates);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new java.util.concurrent.CancellationException("Vue 候选检查已取消");
+        }
+    }
+
     public VueProjectBuilder() {
         this(new ProcessCommandRunner());
     }
@@ -204,6 +215,23 @@ public class VueProjectBuilder {
         if (activeBuild.cancelled()) return cancelledBuild();
         if (!buildResult.succeeded()) {
             log.error("npm run build 执行失败");
+            String output = buildResult.stderr() + "\n" + buildResult.stdout();
+            if (!output.contains(" is not exported by ")) {
+                return commandFailure("VUE_NPM_BUILD_FAILED", "npm run build", buildResult, projectPath);
+            }
+            // 仅对缺失导出诊断交叉取证，无法取证时保留原构建结果。
+            try {
+                VueBuildResult evidence = VueComponentContractCheck.inspectSource(projectDir, commandRunner, true);
+                if (activeBuild.cancelled()) return cancelledBuild();
+                // Rollup 诊断和可信 AST 同时指向同一模块接口时才定向修复。
+                var confirmed = evidence.sourceIssues().stream().filter(issue -> output.contains(
+                        "\"" + issue.get("symbol") + "\" is not exported by \"" + issue.get("relatedFile")
+                                + "\", imported by \"" + issue.get("file") + "\".")).toList();
+                if (!confirmed.isEmpty()) return new VueBuildResult(false, evidence.errorCode(), evidence.message(), List.of(), confirmed);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                if (activeBuild.cancelled()) return cancelledBuild();
+            }
             return commandFailure("VUE_NPM_BUILD_FAILED", "npm run build", buildResult, projectPath);
         }
 
@@ -231,10 +259,17 @@ public class VueProjectBuilder {
                 contract = VueComponentContractCheck.verifyAnchors(projectDir, commandRunner);
                 checkSummaries.add(contract.message());
             }
+            if (contract.built() && !activeBuild.cancelled()) {
+                checkStage = "ids";
+                var evidence = VueComponentContractCheck.inspectSource(projectDir, commandRunner, false);
+                if (!evidence.message().isBlank()) checkSummaries.add(evidence.message());
+                if (!evidence.built()) contract = evidence;
+            }
             if (contract.built()) contract = new VueBuildResult(true, "", String.join("；", checkSummaries));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return activeBuild.cancelled() ? cancelledBuild()
+                    : checkStage.equals("ids") ? VueBuildResult.failure("VUE_SOURCE_CHECK_UNAVAILABLE", "Vue 源码检查被中断")
                     : checkStage.equals("anchors") ? VueAnchorCheck.unavailable()
                     : checkStage.equals("events") ? VueEventCheck.unavailable()
                     : VueBuildResult.failure("VUE_COMPONENT_CHECK_UNAVAILABLE", "Vue 组件检查被中断");

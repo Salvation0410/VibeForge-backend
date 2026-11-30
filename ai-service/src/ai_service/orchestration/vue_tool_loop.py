@@ -8,16 +8,21 @@ from dataclasses import asdict
 from typing import Any, TYPE_CHECKING, TypedDict
 
 from ai_service.models.tool_contract import validate_vue_tool_call
+from ai_service.models.vue_dependencies import record_dependency_sources, ordered_pending_files
+from ai_service.orchestration.vue_initial_handoff import (
+    initial_handoff_ready, initial_reserve_ready, record_initial_result,
+)
 from ai_service.orchestration.routing import _raise_for_incomplete_model_turn
 from ai_service.orchestration.repair_progress import vue_snapshot_fingerprint
 from ai_service.orchestration.vue_read_stall import repair_reads_stalled, read_repetition_stats, phase_has_successful_write, record_visible_read
 from ai_service.orchestration.vue_budget import (
     NEXT_REPAIR_TOOL_RESERVE, REPAIR_READ_BATCH_LIMIT, REPAIR_TOOL_RESERVE,
-    budget_counts, is_complete_file_read,
+    budget_counts, is_complete_file_read, log_vue_projection_rejection,
 )
 from ai_service.orchestration.subgraphs.schemas import RepairState
 from ai_service.orchestration.repair_diagnostics import save_repair_failure
-from ai_service.models.input_review import InputReviewError
+from ai_service.models.input_review import InputContextBudgetError, InputReviewError
+from ai_service.models.vue_context import VueContextBudgetError
 from ai_service.models.vue_plan_diagnostics import plan_rejection_snapshot
 from ai_service.orchestration.vue_repair_feedback import repair_plan_feedback
 from ai_service.orchestration.vue_edit_prewrite import MODIFY_READ_FEEDBACK, existing_edit_prewrite_action
@@ -67,6 +72,12 @@ class VueLoopProgress(TypedDict):
     modify_prewrite_warning: bool
     modify_prewrite_warning_visible_total: int
     managed_patch: dict[str, Any]
+    dependency_context_enabled: bool
+    dependency_sources: dict[str, Any]
+    initial_handoff_enabled: bool
+    initial_confirmed_files: list[str]
+    initial_visible_repeats: int
+    latest_batch_size: int
 
 
 class VueLoopState(RepairState, total=False):
@@ -93,6 +104,7 @@ def initial_progress(context: dict[str, Any], prefix: str, started_at: str) -> V
         "visible_files": {}, "visible_repeat_count": 0, "visible_repeat_total": 0, "omitted_reread_count": 0,
         "repair_work": {}, "plan_rejection": {},
         "modify_prewrite_warning": False, "modify_prewrite_warning_visible_total": 0,
+        "latest_batch_size": 0,
     }
 
 
@@ -138,6 +150,13 @@ def create_vue_loop_nodes(
                 "retryCount": loop["retry_count"],
             },
         }
+        if loop.get("dependency_context_enabled", False):
+            pending = ordered_pending_files(model_context["vueGeneration"]["pendingFiles"])
+            model_context["vueGeneration"].update(pendingFiles=pending, nextWriteFiles=pending[:loop["batch_limit"]])
+            model_context["vueDependencyContext"] = {
+                "version": 1, "sources": loop.get("dependency_sources", {}),
+                "latestBatchSize": loop.get("latest_batch_size", 0),
+            }
         if loop.get("repair_work"):
             model_context["repairWork"] = repair_work_payload(loop["repair_work"])
         if loop.get("modify_prewrite_warning", False) and not loop.get("successful_write", False):
@@ -147,12 +166,17 @@ def create_vue_loop_nodes(
             "status": "progress", "message": f"正在生成项目文件，已写入 {len(loop['written_files'])} 个文件。",
         })
         started = asyncio.get_running_loop().time()
-        if invoke_model is not None:
-            turn = await invoke_model(model_context)
-        elif node == "repair":
-            turn = await workflow.model.repair(state.get("artifact", ""), model_context)
-        else:
-            turn = await workflow.model.generate("VUE_PROJECT", model_context)
+        try:
+            if invoke_model is not None:
+                turn = await invoke_model(model_context)
+            elif node == "repair":
+                turn = await workflow.model.repair(state.get("artifact", ""), model_context)
+            else:
+                turn = await workflow.model.generate("VUE_PROJECT", model_context)
+        except (VueContextBudgetError, InputContextBudgetError) as exc:
+            log_vue_projection_rejection(logger, exc, request_id=state["request_id"], node=node,
+                                         tool_count=state.get("tool_call_count", 0))
+            raise
         workflow._raise_if_cancelled(thread_id)
         logger.info(
             "Vue model turn request_id=%s node=%s finish_reason=%s output_tokens=%s elapsed_ms=%d tools=%d",
@@ -292,8 +316,12 @@ def create_vue_loop_nodes(
             emitter, node, call["name"], {**arguments, "codeGenType": state["code_gen_type"]},
             state["app_id"], state["request_id"], tool_call_id,
         )
+        if loop.get("dependency_context_enabled", False):
+            loop["dependency_sources"] = record_dependency_sources(
+                loop.get("dependency_sources", {}), call["name"], arguments, result, tool_call_id)
         loop = record_visible_read(loop, {"tool": call["name"], "arguments": arguments, "result": result},
                                    state["vue_tool_results"])
+        loop = record_initial_result(loop, {"tool": call["name"], "arguments": arguments, "result": result})
         if loop.get("repair_work"):
             loop["repair_work"] = record_work_result(loop["repair_work"], {"tool": call["name"], "result": result})
         tool_results = [
@@ -335,6 +363,9 @@ def create_vue_loop_nodes(
             loop["next_step"] = "execute_tool"
         else:
             batch = loop["pending_tools"]
+            if loop.get("dependency_context_enabled", False):
+                # 只在整批真实工具完成后更新；部分执行的checkpoint不推断新批次已结束。
+                loop["latest_batch_size"] = len(batch)
             if loop.get("repair_work"):
                 loop["repair_work"] = finish_work_batch(loop["repair_work"],
                                                        state["vue_tool_results"][-len(batch):] if batch else [])
@@ -424,11 +455,20 @@ def create_vue_loop_nodes(
                     budget_reason = "NEXT_REPAIR_RESERVE" if has_next_repair else "LOW_TOOL_BUDGET"
                 elif loop.get("read_only_batches", 0) >= REPAIR_READ_BATCH_LIMIT:
                     budget_reason = "READ_BATCH_LIMIT"
-            stalled = ready and (write_cycle or read_stall or budget_reason is not None)
+            initial_reason = None
+            if ready and loop.get("initial_handoff_enabled") is True:
+                current = {**state, "vue_loop": loop}
+                max_repairs = workflow.settings.max_repair_attempts
+                if initial_handoff_ready(current, max_repairs=max_repairs):
+                    initial_reason = "INITIAL_VISIBLE_READ_LIMIT"
+                elif initial_reserve_ready(current, max_tools=workflow.settings.vue_max_tool_calls,
+                                           max_repairs=max_repairs):
+                    initial_reason = "INITIAL_NEXT_REPAIR_RESERVE"
+            reason = initial_reason or ("REPEATED_SOURCE_SNAPSHOT" if write_cycle else (
+                "REPEATED_IDENTICAL_READS" if read_stall else budget_reason
+            ))
+            stalled = ready and reason is not None
             if stalled:
-                reason = ("REPEATED_SOURCE_SNAPSHOT" if write_cycle else (
-                    "REPEATED_IDENTICAL_READS" if read_stall else budget_reason
-                ))
                 log_budget(state, loop, reason=reason)
             loop.update(pending_tools=[], tool_cursor=0, batch_has_successful_write=False,
                         next_step="finish" if stalled else "model_turn")

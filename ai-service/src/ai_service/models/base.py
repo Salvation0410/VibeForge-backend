@@ -35,6 +35,7 @@ class ModelTurn:
     completed_issue_index: int | None = None
     # 托管修复使用独立严格载荷，旧工具循环不得将它解释为完成声明。
     repair_patch: dict[str, Any] | None = None
+    repair_patch_output_reason: str | None = None
 
 
 TextDeltaCallback = Callable[[str], Awaitable[None]]

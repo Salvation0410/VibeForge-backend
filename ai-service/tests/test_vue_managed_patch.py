@@ -80,6 +80,8 @@ class ManagedGateway(FakeToolGateway):
 
     async def invoke(self, name, arguments, **kwargs):
         result = await super().invoke(name, arguments, **kwargs)
+        if name == "vue_patch_validate":
+            return {"version": 1, "status": "ok", "issues": []}
         if name == "file_read":
             return {"content": self.sources[arguments["relativeFilePath"]], **({"truncated": True} if self.bad_read else {})}
         if name == "file_modify":
@@ -165,7 +167,8 @@ async def test_checkpoint_restores_after_first_tool_without_repeating_model_or_t
     result = await rebuilt.ainvoke(None, config)
     assert result["tool_call_count"] == 4
     assert len(model.calls) == 2
-    assert len(gateway.calls) == len({c["toolCallId"] for c in gateway.calls}) == 4
+    assert len(gateway.calls) == len({c["toolCallId"] for c in gateway.calls}) == 5
+    assert sum(c["name"] == "vue_patch_validate" for c in gateway.calls) == 1
 
 
 async def test_cancel_after_first_write_keeps_second_write_unexecuted(settings):
@@ -190,6 +193,10 @@ async def test_parent_still_rebuilds_reviews_and_has_unique_terminal(settings):
     assert events[-1].type == "completed"
     assert sum(e.type in {"completed", "failed"} for e in events) == 1
     assert sum(c[0] == "patch" for c in model.calls) == 2
+    from ai_service.models.vue_context import source_message_bytes
+    selection = next(context["repairPatch"] for kind, context in model.calls if kind == "patch")
+    assert selection["knownSourceBytes"] == {path: source_message_bytes("old " + path) for path in FILES}
+    assert selection["historyLimitBytes"] == 24 * 1024
     assert sum(c["name"] == "project_build" for c in gateway.calls) == 2
     assert sum(c[0] == "review" for c in model.calls) == 2
     assert "managed_patch" not in str([e.model_dump() for e in events])
@@ -230,14 +237,18 @@ async def test_workflow_advances_current_issue_only_after_successful_patch(setti
             index = 0 if context["repairPatch"]["issue"]["summary"] == ISSUE["summary"] else 1
             path = FILES[index]
             payload = ({"readFiles": [path]} if context["repairPatch"]["stage"] == "select" else
-                       {"patches": [{"path": path, "old": "old", "new": "new"}]})
+                       {"patches": [{"path": path, "old": "old", "new": "newer"}]})
             return ModelTurn("", repair_patch=payload)
     model, gateway = TwoIssues(), ManagedGateway()
     graph, _ = managed_graph(settings, model, gateway)
     result = await graph.ainvoke(managed_input(repair_issues=[ISSUE, {**ISSUE, "summary": "第二问题"}]))
     assert [c[1]["repairPatch"]["issue"]["summary"] for c in model.calls] == [ISSUE["summary"]] * 2 + ["第二问题"] * 2
     assert result["tool_call_count"] == 4
-    assert [c["name"] for c in gateway.calls] == ["file_read", "file_modify"] * 2
+    assert len(result["context"]["toolResults"]) == 4
+    assert [c["name"] for c in gateway.calls] == ["file_read", "vue_patch_validate", "file_modify"] * 2
+    from ai_service.models.vue_context import source_message_bytes
+    assert model.calls[2][1]["repairPatch"]["knownSourceBytes"] == {FILES[0]: source_message_bytes(gateway.sources[FILES[0]])}
+    assert model.calls[3][1]["toolResults"] == [result["context"]["toolResults"][2]]
 
 
 async def test_patch_entire_batch_invalid_if_second_file_does_not_match(settings):
@@ -263,3 +274,203 @@ async def test_model_cancellation_propagates_before_tool_execution(settings):
     with pytest.raises(GenerationCancelled):
         await graph.ainvoke(managed_input())
     assert not workflow.tool_gateway.calls
+
+
+async def test_old_tool_summaries_do_not_consume_managed_workset_budget():
+    import json
+    from test_openai_compatible import model_with_response
+
+    model = model_with_response('{}')
+    previous = [{"toolCallId": str(i), "tool": "file_read",
+                 "arguments": {"relativeFilePath": "src/" + "x" * 230 + str(i) + ".vue"},
+                 "result": {"content": "旧源码"}} for i in range(45)]
+    reads = [{"toolCallId": "latest", "tool": "file_read",
+              "arguments": {"relativeFilePath": FILES[0]}, "result": {"content": "中" * 5000}}]
+    context = {"repairPatch": {"stage": "patch", "readFiles": FILES[:1]}, "toolResults": previous + reads}
+    before = deepcopy(context)
+    await model.repair_patch(context)
+    assert json.loads(model._client.messages[1].content)["toolResults"] == reads
+    assert context == before
+
+
+@pytest.mark.parametrize("reason, chars, use_prompt, window", [
+    ("HISTORY_BYTES", 4200, False, 80000),
+    ("MODEL_INPUT", 3900, True, 65536),
+    ("HISTORY_AND_MODEL_INPUT", 4200, True, 65536),
+])
+async def test_managed_budget_logs_fixed_reason_without_private_text(settings, caplog, reason, chars, use_prompt, window):
+    from ai_service.models.input_review import InputReviewError
+    from test_openai_compatible import model_with_response
+
+    model = model_with_response('{}')
+    model._settings = settings.model_copy(update={"generation_max_tokens": 40960, "model_context_window_tokens": window})
+    with pytest.raises(InputReviewError, match="VUE_CONTEXT_BUDGET_EXCEEDED"):
+        await model.repair_patch({"prompt": "私有需求" * 1000 if use_prompt else "", "repairPatch": {"stage": "patch", "readFiles": FILES[:2]},
+                                  "toolResults": [{"toolCallId": str(i), "tool": "file_read",
+                                                   "arguments": {"relativeFilePath": p},
+                                                   "result": {"content": "中" * chars}} for i, p in enumerate(FILES[:2])]})
+    assert model._client.messages is None
+    assert f"reason={reason}" in caplog.text
+    assert FILES[0] not in caplog.text and "私有需求" not in caplog.text and "中中" not in caplog.text
+
+
+def test_overlapping_patch_targets_are_not_unique():
+    with pytest.raises(ValueError):
+        patch_tools({"patches": [{"path": FILES[0], "old": "aa", "new": "b"}]}, {FILES[0]: "aaa"})
+
+
+async def test_patch_does_not_reuse_historical_read_when_current_read_is_incomplete(caplog):
+    from ai_service.models.input_review import InputReviewError
+    from test_openai_compatible import model_with_response
+
+    model = model_with_response('{}')
+    read = {"toolCallId": "historical", "tool": "file_read", "arguments": {"relativeFilePath": FILES[0]},
+            "result": {"content": "old"}}
+    truncated = {**read, "toolCallId": "current", "result": {"content": "new", "truncated": True}}
+    with pytest.raises(InputReviewError, match="VUE_CONTEXT_BUDGET_EXCEEDED"):
+        await model.repair_patch({"repairPatch": {"stage": "patch", "readFiles": FILES[:1]},
+                                  "toolResults": [read, truncated]})
+    assert model._client.messages is None
+    assert "reason=INCOMPLETE_READ_SET" in caplog.text
+
+@pytest.mark.parametrize(('path', 'old', 'source', 'reason'), [
+    (FILES[1], 'secret', 'secret', 'UNREAD_PATH'),
+    (FILES[0], 'secret', 'old', 'OLD_NOT_FOUND'),
+    (FILES[0], 'secret', 'secret secret', 'OLD_NOT_UNIQUE'),
+])
+def test_patch_match_failure_reports_only_fixed_reason(path, old, source, reason):
+    from ai_service.models.vue_patch import PatchMatchError
+
+    with pytest.raises(PatchMatchError) as error:
+        patch_tools({'patches': [{'path': path, 'old': old, 'new': 'updated'}]}, {FILES[0]: source})
+    assert str(error.value) == reason
+
+async def test_syntax_rejects_entire_two_file_batch_then_corrects_without_extra_repair(settings):
+    class SyntaxGateway(ManagedGateway):
+        def __init__(self):
+            super().__init__()
+            self.checks = 0
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            if name == "vue_patch_validate":
+                self.checks += 1
+                assert len(arguments["candidates"]) == 2
+                assert all(self.sources[p].startswith("old") for p in FILES[:2])
+                if self.checks == 1:
+                    return {"version": 1, "status": "failed", "issues": [
+                        {"file": FILES[1], "kind": "SCRIPT", "line": 1, "column": 2}]}
+            return result
+    gateway, model = SyntaxGateway(), ManagedModel()
+    graph, _ = managed_graph(settings, model, gateway)
+    result = await graph.ainvoke(managed_input())
+    assert result["tool_call_count"] == 4 and result["repair_count"] == 1
+    assert gateway.checks == 2
+    assert [c["name"] for c in gateway.calls] == ["file_read", "file_read", "vue_patch_validate", "vue_patch_validate", "file_modify", "file_modify"]
+    feedback = model.calls[-1][1]["repairPatch"]["feedback"]
+    assert "src/data.js:1:2 SCRIPT" in feedback and "未写入" in feedback
+    assert len(model.calls) == 3
+
+
+@pytest.mark.parametrize("response", [
+    {"version": 1, "status": "unavailable", "issues": []},
+    {"ok": True},
+    {"version": 1, "status": "failed", "issues": []},
+    {"version": 1, "status": "failed", "issues": [{"file": "src/outside.vue", "kind": "SFC", "line": 1, "column": 1}]},
+])
+async def test_preflight_unavailable_or_bad_protocol_never_writes_or_retries_model(settings, response):
+    class BrokenGateway(ManagedGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            return response if name == "vue_patch_validate" else result
+    gateway, model = BrokenGateway(), ManagedModel()
+    graph, _ = managed_graph(settings, model, gateway)
+    with pytest.raises(Exception, match="候选语法检查"):
+        await graph.ainvoke(managed_input())
+    assert len(model.calls) == 2
+    assert not any(c["name"] == "file_modify" for c in gateway.calls)
+    assert all(gateway.sources[p].startswith("old") for p in FILES)
+
+
+async def test_preflight_cancellation_propagates_without_write(settings):
+    import asyncio
+    class CancelGateway(ManagedGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            if name == "vue_patch_validate":
+                raise asyncio.CancelledError()
+            return await super().invoke(name, arguments, **kwargs)
+    gateway = CancelGateway()
+    graph, _ = managed_graph(settings, gateway=gateway)
+    with pytest.raises(asyncio.CancelledError):
+        await graph.ainvoke(managed_input())
+    assert not any(c["name"] == "file_modify" for c in gateway.calls)
+
+async def test_repeated_invalid_syntax_exhausts_existing_format_budget_with_zero_writes(settings):
+    class SyntaxGateway(ManagedGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            if name == "vue_patch_validate":
+                return {"version": 1, "status": "failed", "issues": [{"file": FILES[0], "kind": "SFC", "line": 57, "column": 3}]}
+            return result
+    gateway, model = SyntaxGateway(), ManagedModel()
+    graph, _ = managed_graph(settings, model, gateway)
+    with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+        await graph.ainvoke(managed_input())
+    assert len(model.calls) == 4
+    assert sum(c["name"] == "vue_patch_validate" for c in gateway.calls) == 3
+    assert not any(c["name"] == "file_modify" for c in gateway.calls)
+
+
+@pytest.mark.parametrize("corrects", [True, False])
+async def test_patch_file_limit_retry_reuses_reads_without_partial_write(settings, corrects, caplog):
+    import json
+
+    from test_openai_compatible import model_with_response
+
+    gateway = ManagedGateway()
+    baseline = dict(gateway.sources)
+    adapter = model_with_response("")
+    writes = [{"path": path, "old": "old", "new": "new"} for path in FILES[:3]]
+
+    class ScriptedModel(ManagedModel):
+        async def repair_patch(self, context):
+            self.calls.append(("patch", deepcopy(context)))
+            request = context["repairPatch"]
+            if request["stage"] == "select":
+                payload = {"readFiles": FILES}
+            else:
+                # 包括纠偏请求在内，成功返回前不得预检、写入或重复读取。
+                assert [c["name"] for c in gateway.calls] == ["file_read"] * 4
+                assert gateway.sources == baseline
+                assert request["issue"] == ISSUE and request["readFiles"] == FILES
+                assert request["remainingToolCalls"] == settings.vue_max_tool_calls - 4
+                payload = {"patches": writes[:2] if corrects and "feedback" in request else writes}
+            adapter._client.response_content = json.dumps(payload)
+            turn = await adapter.repair_patch(context)
+            if len(payload.get("patches", [])) == 3:
+                assert turn.vue_output_invalid and turn.repair_patch is None
+                assert turn.repair_patch_output_reason == "PATCH_FILES"
+            if "feedback" in request:
+                message = json.loads(adapter._client.messages[-1].content)
+                assert request["feedback"] == message["repairPatch"]["feedback"]
+            return turn
+
+    model = ScriptedModel()
+    graph, _ = managed_graph(settings, model, gateway)
+    if corrects:
+        result = await graph.ainvoke(managed_input())
+        assert result["tool_call_count"] == 6
+        assert [c["name"] for c in gateway.calls] == ["file_read"] * 4 + ["vue_patch_validate", "file_modify", "file_modify"]
+        assert [c["path"] for c in gateway.calls[4]["arguments"]["candidates"]] == FILES[:2]
+        assert gateway.sources == {p: c.replace("old", "new", 1) if p in FILES[:2] else c for p, c in baseline.items()}
+    else:
+        with pytest.raises(ValueError, match="^VUE_REPAIR_PLAN_INVALID:"):
+            await graph.ainvoke(managed_input())
+        assert len(gateway.calls) == 4 and gateway.sources == baseline
+
+    assert [c[1]["repairPatch"]["stage"] for c in model.calls] == ["select"] + ["patch"] * (2 if corrects else 3)
+    feedback = model.calls[2][1]["repairPatch"]["feedback"]
+    assert "只读依赖" in feedback and "完整" in feedback and "patches" in feedback
+    assert "select" not in feedback and "readFiles" not in feedback
+    assert all(path not in feedback for path in FILES)
+    assert caplog.text.count("reason=PATCH_FILES") == (1 if corrects else 3)
+    assert all(path not in caplog.text for path in FILES)

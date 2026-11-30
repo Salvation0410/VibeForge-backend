@@ -1511,7 +1511,14 @@ def test_vue_multi_agent_major_issue_repairs_with_feedback_and_reviews_fresh_sna
         "validation",
         "build",
         "imageUsagePolicy",
+        "imageAssets",
+        "currentArtifact",
+        "initialPrompt",
+        "conversation",
     } for call in second_round)
+    assert all(call["context"]["currentArtifact"] == {"exists": False} for call in second_round)
+    assert all(call["context"]["conversation"] == [{"role": "user", "content": "previous detail"}]
+               for call in second_round)
     assert events[-1]["type"] == "completed"
     assert events[-1]["data"]["repairCount"] == 1
 
@@ -1617,11 +1624,11 @@ def test_vue_multi_agent_review_context_excludes_unbounded_generation_state(
 
     role_calls = [data for name, data in model.calls if name == "review_role"]
     assert len(role_calls) == 6
-    expected_context_keys = {"prompt", "codeGenType", "validation", "build", "imageUsagePolicy"}
+    # 新契约保留有界原始用户约束与修改前基线，不再把它们与旧工具源码一起丢弃。
+    expected_context_keys = {"prompt", "codeGenType", "validation", "build", "imageUsagePolicy",
+                             "imageAssets", "currentArtifact", "initialPrompt", "conversation"}
     forbidden_keys = {
-        "conversation",
         "metadata",
-        "currentArtifact",
         "toolResults",
         "appId",
         "requestId",
@@ -1629,13 +1636,13 @@ def test_vue_multi_agent_review_context_excludes_unbounded_generation_state(
     }
     forbidden_markers = {
         tool_source_marker,
-        conversation_marker,
         metadata_marker,
-        current_artifact_marker,
     }
     for call in role_calls:
         assert set(call["context"]) == expected_context_keys
         assert call["context"]["codeGenType"] == "VUE_PROJECT"
+        assert call["context"]["conversation"] == [{"role": "user", "content": conversation_marker}]
+        assert call["context"]["currentArtifact"] == {"exists": True, "content": current_artifact_marker}
         assert forbidden_keys.isdisjoint(call["context"])
         serialized_context = json.dumps(call["context"], ensure_ascii=False)
         assert all(marker not in serialized_context for marker in forbidden_markers)

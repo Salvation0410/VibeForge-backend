@@ -138,7 +138,7 @@ def vue_model_tool_specs() -> tuple[ToolSpec, ...]:
     return tuple(spec for spec in all_tool_specs() if spec.model_callable)
 
 
-def vue_tool_prompt(*, repair_work: bool = False) -> str:
+def vue_tool_prompt(*, repair_work: bool = False, ordinary_repair: bool = False) -> str:
     """从版本契约生成工具提示，修复工作集仅在载荷明确提供时生效。"""
     lines = [
         "For VUE_PROJECT, you may request only these Spring-owned tools:",
@@ -150,7 +150,10 @@ def vue_tool_prompt(*, repair_work: bool = False) -> str:
         "Return strict JSON in this shape: "
         '{"content":"...","toolCalls":[{"name":"file_read","arguments":{"relativeFilePath":"src/App.vue"}}]}.',
         ("Follow vueGeneration batch limits and the repairWork protocol below; an empty toolCalls list alone does not complete an undeclared issue."
-         if repair_work else "Return filePlan before first-generation file writes. Follow vueGeneration batch limits; when all files are ready, return only a short status as content with an empty toolCalls list."),
+         if repair_work else
+         "仅修复当前工程，按 vueGeneration 批次和剩余额度读写；不返回 filePlan，完成必要修改后使用简短 content 和空 toolCalls 交验。"
+         if ordinary_repair else
+         "Return filePlan before first-generation file writes. Follow vueGeneration batch limits; when all files are ready, return only a short status as content with an empty toolCalls list."),
     ]
     if repair_work:
         lines.extend([

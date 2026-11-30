@@ -27,7 +27,7 @@ def _after_build(state: WorkflowState, max_attempts: int) -> str:
     if state.get("build", {}).get("errorCode") in {
         "VUE_PROJECT_DIR_MISSING",
         "VUE_PACKAGE_JSON_MISSING",
-        "VUE_COMPONENT_CHECK_UNAVAILABLE",
+        "VUE_COMPONENT_CHECK_UNAVAILABLE", "VUE_SOURCE_CHECK_UNAVAILABLE",
         "VUE_ANCHOR_CHECK_UNAVAILABLE",
         "VUE_EVENT_CHECK_UNAVAILABLE",
     }:

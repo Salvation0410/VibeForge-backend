@@ -222,11 +222,14 @@ async def test_route_model_suppresses_automatic_callbacks(automatic_tracing):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario,status,repairs,tools", [
-    ("repair", "completed", 1, 0), ("vue", "completed", 0, 2),
-    ("failed", "failed", 2, 0), ("cancelled", "cancelled", 0, 0),
+@pytest.mark.parametrize("scenario,status,repair_limit,repairs,tools", [
+    ("repair", "completed", 3, 1, 0), ("vue", "completed", 3, 0, 2),
+    ("failed", "failed", 2, 2, 0), ("failed", "failed", 3, 3, 0),
+    ("cancelled", "cancelled", 3, 0, 0),
 ])
-async def test_graph_suppresses_callbacks_and_records_actual_terminal(automatic_tracing, scenario, status, repairs, tools):
+async def test_graph_suppresses_callbacks_and_records_actual_terminal(
+    automatic_tracing, scenario, status, repair_limit, repairs, tools,
+):
     from ai_service.api.schemas import GenerationRequest
     from ai_service.orchestration.cancellation import CancellationRegistry
     from ai_service.orchestration.workflow import GenerationWorkflow
@@ -247,10 +250,12 @@ async def test_graph_suppresses_callbacks_and_records_actual_terminal(automatic_
     cancellations = CancellationRegistry()
     tracer = RecordingTracer()
     checkpoint = MemoryCheckpoint()
-    reviews = [False, True] if scenario == "repair" else [False] * 3 if scenario == "failed" else [True]
+    # 失败场景让初审及每次复审均拒绝；实际模型调用不能靠夹具耗尽后的默认返回模拟。
+    reviews = [False, True] if scenario == "repair" else [False] * (repair_limit + 1) if scenario == "failed" else [True]
+    model = CheckedModel(reviews=reviews, vue_tool_calls=tools)
     workflow = GenerationWorkflow(
-        model=CheckedModel(reviews=reviews, vue_tool_calls=tools), tool_gateway=FakeToolGateway(),
-        checkpoint=checkpoint, cancellations=cancellations, settings=_settings(), tracer=tracer,
+        model=model, tool_gateway=FakeToolGateway(), checkpoint=checkpoint, cancellations=cancellations,
+        settings=_settings(max_repair_attempts=repair_limit), tracer=tracer,
     )
     if scenario == "cancelled":
         cancellations.cancel("app:req")
@@ -261,6 +266,7 @@ async def test_graph_suppresses_callbacks_and_records_actual_terminal(automatic_
     final = tracer.records[-1]
     assert final["name"] == "generation"
     assert final["status"] == status
+    assert sum(name == "repair" for name, _ in model.calls) == repairs
     assert final["metadata"]["repair_count"] == repairs
     assert final["metadata"]["tool_call_count"] == tools
     assert final["started_at"] <= datetime.now(UTC)

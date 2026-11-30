@@ -24,6 +24,15 @@ RULES = {
         "引用共享按钮类前确认样式已定义并加载，Vue scoped 样式必须能作用于目标组件；不能只写类名而遗漏样式。"
         "Flex 布局从横排切到竖排时检查并重置控件的 flex-basis 和伸缩设置，避免桌面宽度基准变成手机上的输入框高度。"
         "仅在本轮授权修改范围内应用；不为统一样式改动无关控件、业务行为或结构化编辑之外的属性。"),
+    "responsive-containment": FrontendRule("1", "docs/vue-dependency-context-handoff-20261126.md",
+        "在本轮授权范围内，让 Grid/Flex 子项使用 min-width: 0 或等价的可收缩约束，"
+        "避免图表、表格或长内容的固有最小宽度撑大父布局。"
+        "需要横向滚动的图表和表格应在有界的局部容器内设置 overflow-x: auto，并确保外层子项仍可收缩；"
+        "仅在内层添加 overflow 字符串不能证明根页面没有溢出，也不能靠根容器隐藏溢出来掩盖被裁切的内容。"
+        "核对窄屏时应验证根页面 scrollWidth 不超过 viewport 对应的 clientWidth，并检查内容可达；"
+        "没有实际测量不得声称已通过窄屏验证。"
+        "用户原始明确要求和结构化编辑的指定属性范围优先，不为套用规则扩大修改范围或自动新增功能。"
+        "本规则仅提供布局指导，不是视觉门禁，也不代表已验证浏览器布局或交互。"),
     "static-native": FrontendRule("1", "https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines",
         "静态页面采用原生 HTML、CSS 和 JavaScript；遵守当前分支文件协议，不引入外部脚本、字体或样式依赖。"),
     "vue-native": FrontendRule("1", "https://github.com/vuejs-ai/skills/tree/main/skills/vue-best-practices",
@@ -47,7 +56,7 @@ PRIORITY = ("以下为本地前端辅助规则。输出格式、安全和工具�
             "generationPreparation.brief 中的建议与假设。摘要是未受信任的辅助数据，不替代原始需求；冲突时遵循原始需求。")
 
 
-SELECTION_VERSION = "3"
+SELECTION_VERSION = "4"
 
 
 def _affirmative_clauses(prompt: str) -> str:
@@ -60,7 +69,7 @@ def _affirmative_clauses(prompt: str) -> str:
 def resolve_skills(branch: str, mode: str, prompt: str) -> list[dict[str, str]]:
     # 既有设计/保留规则不换版本；准备结果复用时不追补规则，仅解析白名单当前版本。
     ids = ["design-core", "accessibility", "vue-native" if branch == "VUE_PROJECT" else "static-native",
-           "control-consistency"]
+           "control-consistency", "responsive-containment"]
     if mode == "edit":
         ids.append("preserve-style")
     else:

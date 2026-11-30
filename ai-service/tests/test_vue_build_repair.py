@@ -182,3 +182,19 @@ async def test_snapshot_cancellation_propagates(settings):
     nodes = create_verification_nodes(workflow, EventEmitter("subgraph-test"), "42:subgraph-test", {})
     with pytest.raises(asyncio.CancelledError):
         await nodes["project_build"](initial())
+
+@pytest.mark.parametrize(('code', 'related', 'symbol'), [
+    ('VUE_NPM_BUILD_FAILED', 'src/data/mockData.js', 'overview'),
+    ('VUE_DUPLICATE_ID', 'src/Chart.vue', 'trend-title'),
+])
+def test_source_issues_require_both_paths_in_complete_manifest(code, related, symbol):
+    build = {'built': False, 'errorCode': code, 'sourceIssues': [
+        {'file': 'src/App.vue', 'relatedFile': related, 'symbol': symbol},
+    ]}
+    snapshot = {**SNAPSHOT, 'files': [SNAPSHOT['files'][0], {**SNAPSHOT['files'][1], 'path': related}]}
+    issues, paths = component_repair_issues(build, snapshot)
+    assert paths == ['src/App.vue', related]
+    assert initial_repair_work(issues, paths)
+    assert symbol in issues[0]['evidence']
+    assert component_repair_issues(build, SNAPSHOT) == ([], [])
+    assert component_repair_issues(build, {**snapshot, 'truncated': True}) == ([], [])

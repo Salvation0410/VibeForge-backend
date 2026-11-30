@@ -11,10 +11,12 @@ from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from ai_service.config import Settings
-from ai_service.models.input_review import InputReviewError, InputReviewResult, check_context_budget
-from ai_service.models.vue_context import project_vue_context, visible_file_fingerprints
+from ai_service.models.input_review import InputContextBudgetError, InputReviewError, InputReviewResult, check_context_budget
+from ai_service.models.vue_context import (
+    VueContextBudgetError, project_managed_patch_context, project_vue_context, visible_file_fingerprints,
+)
 from ai_service.models.vue_repair import valid_repair_plan
-from ai_service.models.vue_patch import PATCH_INSTRUCTIONS, parse_patch_payload
+from ai_service.models.vue_patch import PATCH_INSTRUCTIONS, PatchOutputError, parse_patch_payload
 from ai_service.models.vue_review_context import vue_review_context
 from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS
 from ai_service.models.generation_brief import GenerationBrief
@@ -45,6 +47,8 @@ from ai_service.prompts import (
     quality_review_system_prompt,
     customer_service_user_prompt,
 )
+
+from ai_service.prompts.review import ordinary_vue_repair_system_prompt
 
 
 class CustomerServiceModelOutputError(RuntimeError):
@@ -92,7 +96,7 @@ class OpenAICompatibleModel:
         # 当前产物、历史及工具结果会继续增长，实际模型调用前再次检查完整载荷。
         settings = getattr(self, "_settings", None)
         if settings is not None:
-            check_context_budget(
+            return check_context_budget(
                 [{"role": message.type, "content": message.content} for message in messages],
                 context_tokens=settings.model_context_window_tokens,
                 output_tokens=self._output_tokens(generation),
@@ -109,24 +113,42 @@ class OpenAICompatibleModel:
                 return await self._client.ainvoke(messages, response_format={"type": "json_object"}, **options)
             return await self._client.ainvoke(messages, **options)
 
-    def _vue_messages(self, instructions: str, context: dict[str, Any], *, generation=False, visibility=None):
+    def _vue_messages(self, instructions: str, context: dict[str, Any], *, generation=False, visibility=None, managed_patch=False):
         """以实际消息预算选择工具历史，完整生成/修复状态不随模型窗口裁剪。"""
         def messages(payload):
             return [SystemMessage(content=instructions),
                     HumanMessage(content=json.dumps(payload, ensure_ascii=False))]
 
+        input_bytes = None
+
         def fits(payload):
+            nonlocal input_bytes
+            input_bytes = None
             try:
-                self._check_budget(messages(payload), generation=generation)
+                input_bytes = self._check_budget(messages(payload), generation=generation)
                 return True
-            except InputReviewError as exc:
-                if exc.code != "INPUT_CONTEXT_BUDGET_EXCEEDED":
-                    raise
+            except InputContextBudgetError as exc:
+                input_bytes = exc.input_bytes
                 return False
 
-        projected = project_vue_context(context, fits=fits)
+        project = project_managed_patch_context if managed_patch else project_vue_context
+        try:
+            projected = project(context, fits=fits)
+        except VueContextBudgetError as exc:
+            # 只附上数值；由编排在所有本地回退结束后关联请求 ID。
+            exc.input_bytes = input_bytes
+            settings = getattr(self, "_settings", None)
+            if settings is not None:
+                exc.input_limit = (settings.model_context_window_tokens - self._output_tokens(generation)
+                                   - settings.model_context_overhead_tokens)
+            raise
         if visibility is not None:
-            visibility.update(visible_file_fingerprints(projected))
+            if "sources" in context.get("vueDependencyContext", {}):
+                # 仅首次生成补充最终可见依赖；旧修改/修复的可见性协议保持不变。
+                from ai_service.models.vue_context import initial_visible_file_fingerprints
+                visibility.update(initial_visible_file_fingerprints(projected))
+            else:
+                visibility.update(visible_file_fingerprints(projected))
         return messages(projected)
 
     async def _stream_static_turn(self, messages, on_delta: TextDeltaCallback) -> ModelTurn:
@@ -253,7 +275,7 @@ class OpenAICompatibleModel:
         return turn
 
     async def review(self, artifact: str, context: dict[str, Any]) -> SingleReviewResult:
-        """单次调用返回结构化判定与拒绝依据，非法响应不触发额外调用。"""
+        """返回结构化判定与拒绝依据，正式 Vue 审查可对同一候选纠偏一次。"""
         is_vue = context.get("codeGenType") == "VUE_PROJECT"
         if is_vue:
             context = vue_review_context(context)
@@ -266,19 +288,40 @@ class OpenAICompatibleModel:
             SystemMessage(content=instructions),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
         ]
-        response = await self._invoke(messages)
+        settings = getattr(self, "_settings", None)
+        response_format = "json_object" if is_vue and getattr(settings, "vue_review_response_format", None) == "json_object" else None
+        retry_enabled = is_vue and getattr(settings, "vue_review_format_retry", False)
+        kwargs = {"response_format": response_format} if response_format else {}
+        for attempt in (1, 2):
+            response = await self._invoke(messages, **kwargs)
+            try:
+                return self._parse_review_response(response, attempt=attempt)
+            except SingleReviewOutputError as exc:
+                if (not retry_enabled or attempt == 2 or exc.output_reason not in {
+                    "INVALID_JSON", "DUPLICATE_KEY", "INVALID_SCHEMA", "VERDICT_ISSUES_MISMATCH", "FEEDBACK_TOO_LARGE",
+                }):
+                    raise
+                # 使用同一候选重新审查，格式纠偏不把供应商的无效回答反馈给模型。
+                correction = "\n重新独立审查同一候选。仅输出符合上述字段、枚举和长度约束的一个 JSON 对象。"
+                messages = [SystemMessage(content=instructions + correction), *messages[1:]]
+        raise AssertionError("审查尝试未产生结果")
+
+    @staticmethod
+    def _parse_review_response(response, *, attempt: int) -> SingleReviewResult:
         raw = str(response.content)
         metadata = getattr(response, "response_metadata", None)
         reason = (metadata.get("finish_reason") or metadata.get("stop_reason")) if isinstance(metadata, dict) else None
         reason = reason.upper() if isinstance(reason, str) else "UNKNOWN"
         result = None
         output_reason = "UNCLASSIFIED"
+        schema_kinds = ()
         try:
             result = parse_single_review(raw, reason)
             output_reason = "NONE"
             return result
         except SingleReviewOutputError as exc:
             output_reason = exc.output_reason
+            schema_kinds = getattr(exc, "schema_kinds", ())
             raise
         finally:
             # 自由文本理由只进入内部修复载荷；日志只记录可信枚举与计数。
@@ -286,12 +329,12 @@ class OpenAICompatibleModel:
                 import logging
 
                 logging.getLogger(__name__).info(
-                    "quality_review_result verdict=%s responseChars=%d finishReason=%s issueCount=%d issueCodes=%s outputReason=%s",
+                    "quality_review_result verdict=%s responseChars=%d finishReason=%s issueCount=%d issueCodes=%s outputReason=%s attempt=%d schemaKinds=%s",
                     result.verdict if result else "INVALID_OUTPUT", len(raw),
                     reason if reason in {"STOP", "LENGTH", "CONTENT_FILTER", "MAX_TOKENS", "CONTENT_FILTERED"} else "UNKNOWN",
                     len(result.issues) if result else 0,
                     ",".join(sorted({issue.code for issue in result.issues})) if result else "",
-                    output_reason,
+                    output_reason, attempt, schema_kinds,
                 )
             except Exception:
                 # 日志故障不覆盖解析异常；调用异常和取消在此边界之外传播。
@@ -323,30 +366,53 @@ class OpenAICompatibleModel:
         """托管修复不叠加工具/首次规划提示；预算和完整源码投影仍沿统一边界。"""
         instructions = PATCH_INSTRUCTIONS + frontend_instructions(context)
         visibility = {}
-        messages = self._vue_messages(instructions, context, generation=True, visibility=visibility)
+        messages = self._vue_messages(
+            instructions, context, generation=True, visibility=visibility,
+            managed_patch=context["repairPatch"]["stage"] == "patch",
+        )
         response = await self._invoke(messages, generation=True)
         turn = _model_turn(response, "")
         turn.vue_visible_files = visibility
         try:
             turn.repair_patch = parse_patch_payload(
                 json.loads(_strip_json_fence(str(response.content))), context["repairPatch"]["stage"])
+        except PatchOutputError as exc:
+            turn.vue_output_invalid = True
+            turn.repair_patch_output_reason = str(exc)
         except (ValueError, TypeError, KeyError):
             turn.vue_output_invalid = True
+            turn.repair_patch_output_reason = "PATCH_JSON"
         return turn
 
     async def repair(self, artifact: str, context: dict[str, Any]) -> ModelTurn:
         """结合验证和构建上下文生成修复后的完整产物。"""
-        repair_instructions = REPAIR_SYSTEM_PROMPT + frontend_instructions(context)
-        if context.get("codeGenType") == "VUE_PROJECT":
-            repair_instructions = f"{repair_instructions}\n\n{generation_system_prompt('VUE_PROJECT')}\n\n{vue_tool_prompt(repair_work=bool(context.get('repairWork')))}"
+        is_vue = context.get("codeGenType") == "VUE_PROJECT"
+        frontend = frontend_instructions(context)
         payload = {"artifact": artifact, **context}
         visibility = {}
-        messages = self._vue_messages(repair_instructions, payload, generation=True, visibility=visibility) if context.get("codeGenType") == "VUE_PROJECT" else [
-            SystemMessage(content=repair_instructions),
-            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
-        ]
+        if not is_vue:
+            messages = [SystemMessage(content=REPAIR_SYSTEM_PROMPT + frontend),
+                        HumanMessage(content=json.dumps(payload, ensure_ascii=False))]
+        elif context.get("repairWork"):
+            # 工作集已有独立协议，不参与普通修复提示回退。
+            instructions = REPAIR_SYSTEM_PROMPT + frontend
+            instructions += f"\n\n{generation_system_prompt('VUE_PROJECT')}\n\n{vue_tool_prompt(repair_work=True)}"
+            messages = self._vue_messages(instructions, payload, generation=True, visibility=visibility)
+        else:
+            built = (context.get("build") or {}).get("built")
+            suffix = frontend + "\n\n" + vue_tool_prompt(ordinary_repair=True)
+            instructions = ordinary_vue_repair_system_prompt(build_failed=built is False) + suffix
+            try:
+                messages = self._vue_messages(instructions, payload, generation=True, visibility=visibility)
+            except InputReviewError as exc:
+                feedback = (context.get("qualityReview") or {}).get("repairFeedback")
+                if exc.code != "VUE_CONTEXT_BUDGET_EXCEEDED" or built is not True or not feedback:
+                    raise
+                # 尚未请求供应商；仅换详细案例，按同一上限重新投影原始载荷与完整源码。
+                compact = ordinary_vue_repair_system_prompt(build_failed=False, compact_quality=True) + suffix
+                messages = self._vue_messages(compact, payload, generation=True, visibility=visibility)
         response = await self._invoke(messages, generation=True)
-        if context.get("codeGenType") == "VUE_PROJECT":
+        if is_vue:
             turn = _vue_model_turn(response)
             turn.vue_visible_files = visibility
             return turn

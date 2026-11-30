@@ -4,6 +4,8 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
+from ai_service.models.vue_context import source_message_bytes
+
 
 def safe_repair_path(value: Any) -> bool:
     return (isinstance(value, str) and 0 < len(value) <= 256 and "\\" not in value
@@ -26,3 +28,11 @@ def snapshot_file_manifest(snapshot: dict[str, Any]) -> list[str]:
         return []
     paths = [item.get("path") if isinstance(item, dict) else None for item in files]
     return paths if all(safe_repair_path(path) for path in paths) and len(set(paths)) == len(paths) else []
+
+
+def snapshot_source_sizes(snapshot: dict[str, Any], manifest: list[str]) -> dict[str, int]:
+    """只使用当前快照的完整文件大小。缺项留空，不从截断文本推测全文。"""
+    if not manifest:
+        return {}
+    return {item["path"]: source_message_bytes(item["content"])
+            for item in snapshot["files"] if item.get("truncated") is False and isinstance(item.get("content"), str)}

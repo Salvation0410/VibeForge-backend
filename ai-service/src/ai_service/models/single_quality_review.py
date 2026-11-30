@@ -99,7 +99,13 @@ def parse_single_review(raw: str, finish_reason: str | None) -> SingleReviewResu
         reason = "VERDICT_ISSUES_MISMATCH" if errors and all(
             item["type"] == _VERDICT_MISMATCH_TYPE for item in errors
         ) else "INVALID_SCHEMA"
-        raise SingleReviewOutputError(reason=reason) from None
+        error = SingleReviewOutputError(reason=reason)
+        kinds = {"missing": "MISSING", "extra_forbidden": "EXTRA", "literal_error": "ENUM",
+                 "string_type": "TYPE", "list_type": "TYPE", "model_type": "TYPE",
+                 "string_too_short": "SIZE", "string_too_long": "SIZE", "too_long": "SIZE"}
+        if reason == "INVALID_SCHEMA":
+            error.schema_kinds = tuple(sorted({kinds.get(item["type"], "OTHER") for item in errors}))
+        raise error from None
     except (ValueError, TypeError, RecursionError):
         raise SingleReviewOutputError() from None
     try:

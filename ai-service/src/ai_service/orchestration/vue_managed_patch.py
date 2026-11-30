@@ -1,23 +1,39 @@
 """正式Vue修复的托管调度；模型不决定工具或完成推进。"""
 
 import logging
+
+import httpx
+from ai_service.infrastructure.spring_tools import SpringToolProtocolError, SpringToolError, InvalidSpringToolRequest
 from copy import deepcopy
 from dataclasses import asdict
 
-from ai_service.models.input_review import InputReviewError
-from ai_service.models.tool_contract import validate_vue_tool_call
-from ai_service.models.vue_patch import parse_patch_payload, patch_tools
+from ai_service.models.input_review import InputContextBudgetError, InputReviewError
+from ai_service.models.tool_contract import validate_vue_tool_call, validate_tool_result, ToolContractValidationError
+from ai_service.models.vue_context import HISTORY_MESSAGE_BYTES, VueContextBudgetError, source_message_bytes
+from ai_service.models.vue_patch import PatchMatchError, PatchOutputError, parse_patch_payload, patch_tools
 from ai_service.orchestration.routing import _raise_for_incomplete_model_turn
 from ai_service.orchestration.vue_budget import (
-    is_complete_file_read, NEXT_REPAIR_TOOL_RESERVE, REPAIR_TOOL_RESERVE,
+    is_complete_file_read, log_vue_projection_rejection, NEXT_REPAIR_TOOL_RESERVE, REPAIR_TOOL_RESERVE,
 )
 
 logger = logging.getLogger(__name__)
+_PATCH_FEEDBACK = {
+    "PATCH_SYNTAX": "候选存在语法错误，本批未写入。核对完整 SFC 标签、脚本及模板表达式，返回修正后的精确补丁。",
+    "PATCH_JSON": "返回一个合法 JSON 对象，正确转义引号和换行。",
+    "PATCH_FIELDS": "使用当前阶段要求的顶层字段，删除所有额外字段。",
+    "PATCH_COUNT": "返回非空数组，select 最多四个文件，patch 最多十二项替换。",
+    "READ_PATHS": "readFiles 只使用清单中的唯一相对路径。",
+    "PATCH_ENTRY": "每项只含 path、old、new。新增代码时使用非空的现有片段作 old，并在 new 中保留该片段后插入新代码。",
+    "PATCH_FILES": "补丁最多涉及两个已读文件。",
+    "UNREAD_PATH": "目标文件不在本轮 readFiles 中。只修改已完整读取的文件。",
+    "OLD_NOT_FOUND": "至少一个 old 与源码未逐字匹配。保留原缩进、换行和引号，并核对前序替换后的内容。",
+    "OLD_NOT_UNIQUE": "至少一个 old 匹配多处。增加相邻上下文以唯一定位。",
+}
 
 
-def initial_managed_patch(work):
+def initial_managed_patch(work, sizes):
     return {"issues": work["issues"], "manifest": work["manifest"], "issue_index": 0,
-            "stage": "select", "read_files": [], "sources": {}}
+            "stage": "select", "read_files": [], "sources": {}, "source_sizes": dict(sizes)}
 
 
 def create_managed_patch_nodes(workflow, emitter, thread_id):
@@ -36,11 +52,20 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
             "remainingToolCalls": workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0),
         }
         if managed["stage"] == "patch":
-            context["toolResults"] = list(state["vue_tool_results"])
+            # 托管批次的成功读取连续追加，检查点历史仍由原工具循环保存。
+            context["toolResults"] = state["vue_tool_results"][-len(managed["read_files"]):]
+        else:
+            context["repairPatch"].update(knownSourceBytes=dict(managed.get("source_sizes", {})),
+                                          historyLimitBytes=HISTORY_MESSAGE_BYTES)
         if managed.get("feedback"):
             context["repairPatch"]["feedback"] = managed["feedback"]
         await emitter.emit("node_status", "repair", data={"status": "progress", "message": "正在按问题读取依赖并生成修复补丁。"})
-        turn = await workflow.model.repair_patch(context)
+        try:
+            turn = await workflow.model.repair_patch(context)
+        except (VueContextBudgetError, InputContextBudgetError) as exc:
+            log_vue_projection_rejection(logger, exc, request_id=state["request_id"], node="repair",
+                                         tool_count=state.get("tool_call_count", 0))
+            raise
         workflow._raise_if_cancelled(thread_id)
         logger.info("Vue managed patch model request_id=%s stage=%s issue_index=%d finish_reason=%s",
                     state["request_id"], managed["stage"], managed["issue_index"], turn.finish_reason)
@@ -55,10 +80,11 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
         managed, turn = loop["managed_patch"], loop["turn"]
         _raise_for_incomplete_model_turn(turn["finish_reason"])
         remaining = workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0)
+        syntax_issues = []
         try:
             if (turn.get("vue_output_invalid") or turn.get("tool_calls") or turn.get("file_plan")
                     or turn.get("repair_plan") is not None or turn.get("completed_issue_index") is not None):
-                raise ValueError("响应混入其他协议")
+                raise PatchOutputError(turn.get("repair_patch_output_reason") or "PROTOCOL_OR_LIMIT")
             payload = parse_patch_payload(turn.get("repair_patch"), managed["stage"])
             if managed["stage"] == "select":
                 paths = payload["readFiles"]
@@ -76,19 +102,62 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
             # 所有参数先校验，后续工具逐个独立落检查点；失败批次不执行合法首项。
             calls = [{"name": call["name"], "arguments": validate_vue_tool_call(call["name"], call["arguments"])}
                      for call in calls]
-        except ValueError:
+            if managed["stage"] == "write":
+                # 直接调用私有网关；不把候选/诊断加入公开工具事件或模型工具历史。
+                candidates = [{"path": call["arguments"]["relativeFilePath"],
+                               "content": call["arguments"]["newContent"]} for call in calls]
+                if any(len(item["content"]) > 12000 for item in candidates):
+                    raise PatchOutputError("PATCH_FIELDS")
+                try:
+                    checked = await workflow.tool_gateway.invoke("vue_patch_validate",
+                        {"codeGenType": "VUE_PROJECT", "candidates": candidates}, app_id=state["app_id"],
+                        request_id=state["request_id"], tool_call_id="patch-check-" + str(state.get("tool_call_count", 0)))
+                    validate_tool_result("vue_patch_validate", checked)
+                except (ToolContractValidationError, SpringToolProtocolError, SpringToolError, InvalidSpringToolRequest, httpx.HTTPError):
+                    raise InputReviewError("VUE_PATCH_CHECK_UNAVAILABLE", "候选语法检查协议不可用，本轮停止。") from None
+                workflow._raise_if_cancelled(thread_id)
+                if checked["status"] == "unavailable":
+                    raise InputReviewError("VUE_PATCH_CHECK_UNAVAILABLE", "候选语法检查不可用，本轮停止。")
+                syntax_issues = checked["issues"]
+                if (checked["status"] == "ok") != (not syntax_issues) or any(
+                        issue["file"] not in {candidate["path"] for candidate in candidates} for issue in syntax_issues):
+                    raise InputReviewError("VUE_PATCH_CHECK_UNAVAILABLE", "候选语法检查协议不可用，本轮停止。")
+                if syntax_issues:
+                    raise PatchOutputError("PATCH_SYNTAX")
+        except InputReviewError:
+            # 环境不可用不是模型补丁格式错误，不消耗纠偏或尝试修复运行环境。
+            raise
+        except ValueError as exc:
             retries = loop.get("format_retries", 0)
-            logger.warning("Vue managed patch rejected request_id=%s stage=%s retry=%d",
-                           state["request_id"], state["vue_loop"]["managed_patch"]["stage"], retries)
+            reason = (str(exc) if isinstance(exc, (PatchMatchError, PatchOutputError)) and str(exc) in _PATCH_FEEDBACK
+                      else "PROTOCOL_OR_LIMIT")
+            logger.warning("Vue managed patch rejected request_id=%s stage=%s retry=%d reason=%s",
+                           state["request_id"], state["vue_loop"]["managed_patch"]["stage"], retries, reason)
             if retries >= 2:
                 raise ValueError("VUE_REPAIR_PLAN_INVALID: 托管修复响应不符合当前阶段、范围或精确补丁要求") from None
             # 丢弃本轮局部阶段推进，纠偏次数跨合法轮次保留。
             loop = deepcopy(state["vue_loop"])
-            loop["managed_patch"]["feedback"] = (
-                "上一轮未执行。select仅返回清单内1至4个唯一readFiles，并至少保留一个写工具；"
-                "patch仅返回patches，最多两个已读文件，old非空且在依次替换时恰好出现一次，new须产生实际变化。"
-                "禁止工具、计划、问题下标和完成声明，所有内容必须匹配当前阶段及剩余额度。"
-            )
+            if reason == "PATCH_FILES" and loop["managed_patch"]["stage"] == "patch":
+                # 放弃整批旧响应，在同一批完整读取上重新生成，不自动裁掉多余写目标。
+                loop["managed_patch"]["feedback"] = (
+                    "上一轮补丁因不同写目标超过两个，整批未执行。仍处理当前问题，不重新选择或读取文件。"
+                    "从已完整读取的文件中选择一到两个必须修改的文件，其余仅作为只读依赖。"
+                    "重新生成完整的 JSON 对象，仅含 patches（最多十二条精确替换）；"
+                    "每条只含 path、old、new，所有 path 去重后最多两个。"
+                    "old 非空且按顺序应用时唯一匹配，new 须产生实际变化。"
+                    "先按实际修复需要选定写目标，不要从上一轮补丁中机械删除第三个文件。"
+                )
+            else:
+                loop["managed_patch"]["feedback"] = (
+                    "上一轮未执行。select仅返回清单内1至4个唯一readFiles，并至少保留一个写工具；"
+                    "patch仅返回patches，最多两个已读文件，old非空且在依次替换时恰好出现一次，new须产生实际变化。"
+                    "禁止工具、计划、问题下标和完成声明，所有内容必须匹配当前阶段及剩余额度。"
+                )
+                if reason in _PATCH_FEEDBACK:
+                    loop["managed_patch"]["feedback"] += _PATCH_FEEDBACK[reason]
+            if reason == "PATCH_SYNTAX":
+                loop["managed_patch"]["feedback"] += "位置：" + "; ".join(
+                    f'{issue["file"]}:{issue["line"]}:{issue["column"]} {issue["kind"]}' for issue in syntax_issues)
             loop.update(format_retries=retries + 1, turn={}, next_step="managed_model")
             return {"vue_loop": loop}
         managed.pop("feedback", None)
@@ -107,11 +176,18 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
         path = item["arguments"]["relativeFilePath"]
         if managed["stage"] == "read":
             if not is_complete_file_read(item) or not item["result"]["content"]:
+                logger.warning("Vue managed patch context rejected reason=INCOMPLETE_READ")
                 raise InputReviewError("VUE_CONTEXT_BUDGET_EXCEEDED", "托管修复未取得完整非空源码，本轮停止。")
-            managed["sources"][path] = item["result"]["content"]
+            content = item["result"]["content"]
+            managed["sources"][path] = content
+            managed.setdefault("source_sizes", {})[path] = source_message_bytes(content)
         elif item["result"].get("ok") is not True:
             # 未确认写入不能推进；前一文件可能已变更，不能宣称补丁事务或回滚。
             raise ValueError("VUE_REPAIR_WORKSET_STALLED: 托管补丁写入未明确成功，本轮停止")
+        else:
+            # 当前工具已明确成功，后续问题的估值应使用提交的全文。
+            applied = loop["pending_tools"][loop["tool_cursor"] - 1]["arguments"]["newContent"]
+            managed.setdefault("source_sizes", {})[path] = source_message_bytes(applied)
         if loop["tool_cursor"] < len(loop["pending_tools"]):
             loop["next_step"] = "execute_tool"
         elif managed["stage"] == "read":

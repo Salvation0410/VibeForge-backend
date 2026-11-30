@@ -13,6 +13,15 @@ class InputReviewError(ValueError):
         super().__init__(f"{code}: {message}")
 
 
+class InputContextBudgetError(InputReviewError):
+    def __init__(self, input_bytes: int, input_limit: int):
+        self.input_bytes, self.input_limit = input_bytes, input_limit
+        super().__init__(
+            "INPUT_CONTEXT_BUDGET_EXCEEDED",
+            "当前需求与上下文超过本轮模型输入预算。请缩短需求或分步修改；本轮不会继续生成。",
+        )
+
+
 class InputReviewResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, revalidate_instances="always")
 
@@ -43,15 +52,14 @@ class InputReviewResult(BaseModel):
         return self
 
 
-def check_context_budget(payload: object, *, context_tokens: int, output_tokens: int, overhead_tokens: int) -> None:
+def check_context_budget(payload: object, *, context_tokens: int, output_tokens: int, overhead_tokens: int) -> int:
     """用 UTF-8 字节数作为保守 token 上界，不冒充供应商的精确 tokenizer。"""
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     try:
         upper_bound = len(serialized.encode("utf-8"))
     except UnicodeEncodeError:
         raise InputReviewError("INPUT_INVALID", "输入包含无法处理的字符，请检查后重试。") from None
-    if upper_bound + output_tokens + overhead_tokens > context_tokens:
-        raise InputReviewError(
-            "INPUT_CONTEXT_BUDGET_EXCEEDED",
-            "当前需求与上下文超过本轮模型输入预算。请缩短需求或分步修改；本轮不会继续生成。",
-        )
+    input_limit = context_tokens - output_tokens - overhead_tokens
+    if upper_bound > input_limit:
+        raise InputContextBudgetError(upper_bound, input_limit)
+    return upper_bound

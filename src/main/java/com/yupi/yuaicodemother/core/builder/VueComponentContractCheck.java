@@ -34,10 +34,16 @@ final class VueComponentContractCheck {
         return verify(directory, runner, "--events");
     }
 
+    static VueBuildResult inspectSource(File directory, VueProjectBuilder.CommandRunner runner, boolean exports)
+            throws InterruptedException {
+        return verify(directory, runner, exports ? "--exports" : "--ids");
+    }
+
     private static VueBuildResult unavailable(String mode) {
         return switch (mode) {
             case "--anchors" -> VueAnchorCheck.unavailable();
             case "--events" -> VueEventCheck.unavailable();
+            case "--ids", "--exports" -> VueBuildResult.failure("VUE_SOURCE_CHECK_UNAVAILABLE", "Vue 源码检查不可用");
             default -> unavailable();
         };
     }
@@ -58,6 +64,7 @@ final class VueComponentContractCheck {
             return switch (mode) {
                 case "--anchors" -> VueAnchorCheck.parse(output.stdout());
                 case "--events" -> VueEventCheck.parse(output.stdout());
+                case "--ids", "--exports" -> parseSource(output.stdout(), mode);
                 default -> parse(output.stdout());
             };
         } catch (InterruptedException exception) {
@@ -70,6 +77,61 @@ final class VueComponentContractCheck {
                 catch (Exception ignored) { log.warn("Vue 组件检查临时脚本清理失败"); }
             }
         }
+    }
+
+    static VueBuildResult parseSource(String output, String mode) {
+        try {
+            JsonNode root = JSON.readTree(output);
+            if (!root.isObject() || !root.path("version").isIntegralNumber()
+                    || !root.path("version").canConvertToInt()
+                    || !root.path("issues").isArray() || root.path("issues").size() > 4) return unavailable(mode);
+            int version = root.path("version").intValue();
+            String coverage = "";
+            if (version == 1 && root.size() == 2) {
+                // 旧调用者仍可返回仅证据协议，不能为其伪造覆盖计数。
+            } else if (version == 2 && mode.equals("--ids") && root.size() == 6) {
+                int checked = count(root, "checkedNodes");
+                int skipped = count(root, "skippedSubtrees");
+                if (!root.path("truncated").isBoolean()) return unavailable(mode);
+                boolean truncated = root.path("truncated").booleanValue();
+                String reason = root.path("reason").textValue();
+                if (!List.of("NONE", "UNSUPPORTED_BOOTSTRAP", "INCOMPLETE", "NO_APP_TEMPLATE", "SCAN_LIMIT").contains(reason)
+                        || truncated != List.of("INCOMPLETE", "SCAN_LIMIT").contains(reason)) return unavailable(mode);
+                // 完全跳过入口或不完整文件输入不得同时宣称已扫描节点或提供重复证据。
+                if (List.of("UNSUPPORTED_BOOTSTRAP", "INCOMPLETE", "NO_APP_TEMPLATE").contains(reason)
+                        && (checked != 0 || skipped != 0 || !root.path("issues").isEmpty())) return unavailable(mode);
+                coverage = "Vue 重复ID有限扫描 checkedNodes=" + checked + " skippedSubtrees=" + skipped
+                        + " truncated=" + truncated + " reason=" + reason + "；并非完整页面或浏览器验收";
+                log.info("Vue 重复ID检查 completed checkedNodes={} skippedSubtrees={} truncated={} reason={}",
+                        checked, skipped, truncated, reason);
+            } else return unavailable(mode);
+            var issues = new ArrayList<Map<String, String>>();
+            boolean exports = mode.equals("--exports");
+            for (JsonNode issue : root.path("issues")) {
+                if (!issue.isObject() || issue.size() != 3) return unavailable(mode);
+                String file = issue.path("file").textValue();
+                String related = issue.path("relatedFile").textValue();
+                String symbol = issue.path("symbol").textValue();
+                if (!sourcePath(file, ".vue") || !sourcePath(related, exports ? ".js" : ".vue")
+                        || symbol == null || !symbol.matches(exports ? "[$A-Za-z_][$A-Za-z_0-9]{0,79}" : "[A-Za-z][A-Za-z0-9_-]{0,79}")) {
+                    return unavailable(mode);
+                }
+                Map<String, String> item = Map.of("file", file, "relatedFile", related, "symbol", symbol);
+                if (issues.contains(item)) return unavailable(mode);
+                issues.add(item);
+            }
+            if (issues.isEmpty()) return new VueBuildResult(true, "", coverage);
+            return new VueBuildResult(false, exports ? "VUE_NPM_BUILD_FAILED" : "VUE_DUPLICATE_ID",
+                    exports ? "本地 Vue 具名导入缺少导出" : "Vue 模板存在同时渲染的重复字面 ID", List.of(), issues);
+        } catch (Exception ignored) {
+            return unavailable(mode);
+        }
+    }
+
+    private static boolean sourcePath(String value, String suffix) {
+        return value != null && value.length() <= 180 && value.endsWith(suffix)
+                && value.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
+                && Arrays.stream(value.split("/")).noneMatch(part -> part.equals(".") || part.equals(".."));
     }
 
     static VueBuildResult parse(String output) {

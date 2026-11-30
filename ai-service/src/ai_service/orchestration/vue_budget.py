@@ -1,24 +1,32 @@
 """Vue 工具预算的有界计数与完整读取资格，不推断源码质量。"""
 
+import logging
+import re
 from typing import Any
+
+from ai_service.models.input_review import InputContextBudgetError
+from ai_service.models.vue_context import VueContextBudgetError
+from ai_service.models.vue_context import is_complete_file_read as is_complete_file_read
+
+
+def log_vue_projection_rejection(logger: logging.Logger, exc: VueContextBudgetError | InputContextBudgetError,
+                                 *, request_id: str, node: str, tool_count: int) -> None:
+    """最终模型调用失败才关联请求，日志字段不取自模型消息或供应商响应。"""
+    projected = isinstance(exc, VueContextBudgetError)
+    # Spring 的 UUID 原样保留；拒绝换行和游离字段进入单行诊断。
+    log_id = request_id if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id) else "UNAVAILABLE"
+    logger.warning(
+        "Vue context budget rejected request_id=%s node=%s stage=%s reason=%s tool_count=%d "
+        "history_bytes=%s history_limit=%s input_bytes=%s input_limit=%s",
+        log_id, node, exc.stage if projected else "MODEL_REQUEST", exc.reason if projected else "MODEL_INPUT",
+        tool_count, exc.history_bytes if projected else None, exc.history_limit if projected else None,
+        exc.input_bytes, exc.input_limit,
+    )
 
 
 REPAIR_READ_BATCH_LIMIT = 3
 REPAIR_TOOL_RESERVE = 4
 NEXT_REPAIR_TOOL_RESERVE = 12
-
-
-def is_complete_file_read(item: dict[str, Any]) -> bool:
-    """只有成功且完整的有界源码读取才可累计纯读批次。"""
-    result = item.get("result", {})
-    path = item.get("arguments", {}).get("relativeFilePath")
-    content = result.get("content")
-    return (
-        item.get("tool") == "file_read" and isinstance(path, str) and bool(path)
-        and set(result) <= {"content", "ok"} and result.get("ok", True) is True
-        and isinstance(content, str) and len(content) <= 12000
-        and len(content.encode("utf-8", errors="surrogatepass")) <= 48000
-    )
 
 
 def budget_counts(history: list[dict[str, Any]], prefix: str) -> dict[str, int]:

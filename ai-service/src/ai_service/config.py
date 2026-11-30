@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     rag_min_rerank_score: float | None = Field(default=None, allow_inf_nan=False)
     rag_answer_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     # 仅客服回答显式启用供应商 JSON 对象约束；默认不发送额外请求参数。
+    vue_review_response_format: Literal["text", "json_object"] = "text"
+    vue_review_format_retry: bool = True
     rag_answer_response_format: Literal["text", "json_object"] = "text"
     rag_prompt_max_bytes: int = Field(default=16_384, ge=1024, le=1_000_000)
     rag_collection_retention_generations: int = Field(default=2, ge=2, le=20)

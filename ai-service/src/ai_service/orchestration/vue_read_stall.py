@@ -14,15 +14,21 @@ def record_visible_read(loop, item, history):
     progress.setdefault("omitted_reread_count", 0)
     progress["visible_repeat_count"] = 0
     path = item.get("arguments", {}).get("relativeFilePath")
+    if loop.get("initial_handoff_enabled") is True:
+        # 首次生成的最终依赖投影使用保守文件身份；统计也用同一身份，旧修改/修复路径不变。
+        from ai_service.models.vue_dependencies import dependency_identity
+        normalize = dependency_identity
+    else:
+        normalize = lambda value: str(PurePosixPath(value.replace("\\", "/"))) if isinstance(value, str) else value
     if isinstance(path, str):
-        path = str(PurePosixPath(path.replace("\\", "/")))
+        path = normalize(path)
     if is_complete_file_read(item):
         fingerprint = file_content_fingerprint(item["result"]["content"])
         if progress["visible_files"].get(path) == fingerprint:
             progress["visible_repeat_count"] = loop.get("visible_repeat_count", 0) + 1
             progress["visible_repeat_total"] += 1
         elif any(is_complete_file_read(old)
-                 and str(PurePosixPath(old["arguments"]["relativeFilePath"].replace("\\", "/"))) == path
+                 and normalize(old["arguments"]["relativeFilePath"]) == path
                  and file_content_fingerprint(old["result"]["content"]) == fingerprint for old in history):
             progress["omitted_reread_count"] += 1
     elif item.get("tool") in {"file_write", "file_modify", "file_delete"}:

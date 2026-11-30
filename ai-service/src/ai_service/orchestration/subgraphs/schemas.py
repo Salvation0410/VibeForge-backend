@@ -60,6 +60,7 @@ class VerificationState(VerificationInput, VerificationOutput, total=False):
     verification_history: list[dict[str, Any]]
     repair_issues: list[dict[str, str]]
     repair_file_manifest: list[str]
+    repair_source_sizes: dict[str, int]
 
 
 class RepairInput(GenerationInput, total=False):
@@ -74,6 +75,7 @@ class RepairInput(GenerationInput, total=False):
     # 严格Reviewer或可信构建问题与当前网关快照路径，仅供修复组织，不回传父图。
     repair_issues: list[dict[str, str]]
     repair_file_manifest: list[str]
+    repair_source_sizes: dict[str, int]
 
 
 class RepairOutput(GenerationOutput, total=False):

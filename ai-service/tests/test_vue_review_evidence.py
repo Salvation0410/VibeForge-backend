@@ -144,3 +144,25 @@ def test_multi_reviewer_shares_conservative_literal_argument_rules(role):
     prompt = quality_review_system_prompt(role)
     assert "IGNORED_LITERAL_VARIANTS" in prompt
     assert "忽略参数可能合法" in prompt
+
+@pytest.mark.parametrize("role", [None, "function", "technical"])
+async def test_real_data_contract_fixture_reaches_reviewer_without_field_normalization(role):
+    from ai_service.models.quality_review import ReviewerRole
+    # 固定上一轮真实故障形状；只验证证据可达，不把假 PASS 当作语义修复成功。
+    artifact = json.dumps({"files": [
+        {"path": "src/data.js", "content": 'export const trendData=[{value:120}];export const orders=[{status:"pending",items:2,products:[{price:60,quantity:2}]}]'},
+        {"path": "src/Chart.vue", "content": '<template>{{point.sales.toLocaleString()}}</template>'},
+        {"path": "src/Details.vue", "content": '<script setup>const total=order.items.reduce((a,b)=>a+b,0)</script><template>{{order.statusKey}}</template>'},
+    ], "truncated": False})
+    response = ('{"verdict":"PASS","issues":[]}' if role is None else
+                json.dumps({"reviewer": role, "summary": "完成", "issues": []}))
+    model = model_with_response(response)
+    context = {"codeGenType": "VUE_PROJECT", "prompt": "趋势图、状态筛选和订单详情都应正常工作"}
+    if role is None:
+        await model.review(artifact, context)
+    else:
+        await model.review_role(ReviewerRole(role), artifact, context)
+    payload = json.loads(model._client.messages[1].content)
+    assert payload["artifact"] == artifact
+    for field in ('value', 'sales', 'status', 'statusKey', 'items', 'products', 'reduce'):
+        assert field in payload["artifact"]

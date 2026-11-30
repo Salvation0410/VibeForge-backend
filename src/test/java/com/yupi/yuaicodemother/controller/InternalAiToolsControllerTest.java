@@ -579,4 +579,19 @@ class InternalAiToolsControllerTest {
         assertThrows(BusinessException.class, () -> invokeTool(controller, "dir_read",
                 Map.of("codeGenType", type, "relativeDirPath", "")));
     }
+
+    @Test
+    void patchPreflightRejectsUnsafeOrExtraArgumentsBeforeCache() {
+        var resolver = mock(ArtifactPathResolver.class);
+        when(resolver.resolveActiveRoot(CodeGenTypeEnum.VUE_PROJECT, 42L)).thenReturn(tempDir);
+        var cache = mock(ToolInvocationIdempotencyService.class);
+        var controller = controller(mock(ArtifactPublicationService.class), resolver, cache);
+        for (var args : java.util.List.of(
+                Map.<String, Object>of("codeGenType", "HTML", "candidates", java.util.List.of()),
+                Map.<String, Object>of("codeGenType", "VUE_PROJECT", "candidates", java.util.List.of(Map.of("path", "../outside.vue", "content", "<template/>"))),
+                Map.<String, Object>of("codeGenType", "VUE_PROJECT", "candidates", java.util.List.of(Map.of("path", "src/App.vue", "content", "x", "extra", true))))) {
+            assertThrows(BusinessException.class, () -> invokeTool(controller, "vue_patch_validate", args));
+        }
+        verifyNoInteractions(cache);
+    }
 }

@@ -9,15 +9,15 @@ from ai_service.orchestration.state import WorkflowState
 from ai_service.orchestration.routing import _raise_for_incomplete_model_turn
 from ai_service.orchestration.multi_agent_review import run_multi_agent_review
 from ai_service.orchestration.static_generation import invoke_static_model
-from ai_service.models.generation_brief import rewrite_context
+from ai_service.models.vue_review_context import vue_review_context
 from ai_service.models.single_quality_review import SingleReviewResult, SingleReviewOutputError
 from ai_service.models.review_diagnostics import review_diagnostics
 from ai_service.models.verification_diagnostics import ERROR_CODES, MAX_VERIFICATION_RECORDS, safe_verification_history
 from ai_service.orchestration.vue_budget import budget_counts
 from ai_service.orchestration.vue_read_stall import read_repetition_stats
 from ai_service.models.input_review import InputReviewError
-from ai_service.models.vue_repair import snapshot_file_manifest
-from ai_service.models.vue_build_repair import component_repair_issues, valid_component_issues
+from ai_service.models.vue_repair import snapshot_file_manifest, snapshot_source_sizes
+from ai_service.models.vue_build_repair import component_repair_issues, valid_component_issues, valid_source_issues
 from ai_service.orchestration.repair_progress import candidate_fingerprint, record_candidate, vue_snapshot_fingerprint
 from ai_service.orchestration.subgraphs.schemas import VerificationState
 from ai_service.orchestration.cancellation import GenerationCancelled
@@ -104,7 +104,7 @@ def create_verification_nodes(
         return _with_diagnostics(state, "artifact_validation", {
             "validation": result, "repair_feedback": "", "quality_passed": False, "review_diagnostics": {},
             "candidate_fingerprints": fingerprints,
-            "repair_issues": [], "repair_file_manifest": [],
+            "repair_issues": [], "repair_file_manifest": [], "repair_source_sizes": {},
         }, result.get("valid") is True, "ARTIFACT_VALIDATION_FAILED")
 
     async def project_build(state: WorkflowState) -> dict[str, Any]:
@@ -120,8 +120,8 @@ def create_verification_nodes(
             event_result=lambda value: {key: value[key] for key in ("built", "errorCode", "message") if key in value},
         )
         # 硬构建错误也复用工作集；可信证据仅留验证/修复子图，不进父图或公共事件。
-        issues, manifest = [], []
-        if state["code_gen_type"] == "VUE_PROJECT" and valid_component_issues(result):
+        issues, manifest, sizes = [], [], {}
+        if state["code_gen_type"] == "VUE_PROJECT" and (valid_component_issues(result) or valid_source_issues(result)):
             snapshot = await workflow._invoke_tool(
                 emitter, "project_build", "vue_source_snapshot", {"codeGenType": "VUE_PROJECT"},
                 state["app_id"], state["request_id"], f"{call_id}:repair-manifest",
@@ -129,9 +129,11 @@ def create_verification_nodes(
             )
             workflow._raise_if_cancelled(thread_id)
             issues, manifest = component_repair_issues(result, snapshot)
-        build = {key: value for key, value in result.items() if key != "componentIssues"}
+            sizes = snapshot_source_sizes(snapshot, manifest)
+        build = {key: value for key, value in result.items() if key not in {"componentIssues", "sourceIssues"}}
         return _with_diagnostics(state, "project_build", {"build": build,
-                                 "repair_issues": issues, "repair_file_manifest": manifest}, result.get("built") is True,
+                                 "repair_issues": issues, "repair_file_manifest": manifest,
+                                 "repair_source_sizes": sizes}, result.get("built") is True,
                                  result.get("errorCode") or "VUE_BUILD_FAILED")
 
     async def quality_review(state: VerificationState) -> dict[str, Any]:
@@ -171,28 +173,20 @@ def create_verification_nodes(
                 raise
             review_artifact = _vue_snapshot_artifact(snapshot)
         workflow._raise_if_cancelled(thread_id)
+        manifest = snapshot_file_manifest(snapshot) if uses_vue_snapshot else []
+        sizes = snapshot_source_sizes(snapshot, manifest) if uses_vue_snapshot else {}
         fingerprints = state.get("candidate_fingerprints", [])
         if uses_vue_snapshot:
             fingerprints = record_candidate(fingerprints, vue_snapshot_fingerprint(snapshot))
         if multi_agent_enabled:
-            review_context = {
+            # 复用单审查的有界投影，保留修改基线与范围，排除旧工具源码及规划反馈。
+            review_context = vue_review_context({
+                **state["context"],
                 "prompt": state["prompt"],
                 "codeGenType": "VUE_PROJECT",
                 "validation": state.get("validation"),
                 "build": state.get("build"),
-            }
-            if "imageUsagePolicy" in state["context"]:
-                # 多审查与单审查使用同一请求策略，不能将默认素材升级成阻断要求。
-                review_context["imageUsagePolicy"] = state["context"]["imageUsagePolicy"]
-            if "generationPreparation" in state["context"]:
-                # 关闭增强时保持原上下文契约；开启后保留准备结果与对应用户原文。
-                source = rewrite_context(state["context"], "VUE_PROJECT")
-                review_context["generationPreparation"] = state["context"]["generationPreparation"]
-                review_context["conversation"] = [
-                    {"role": "user", "content": text} for text in source["userHistory"]
-                ]
-                # 摘要可能引用初始需求，审查仍须看见对应原文，不能只依赖模型摘录。
-                review_context["initialPrompt"] = source["initialPrompt"]
+            })
             workflow._raise_if_cancelled(thread_id)
             result = await run_multi_agent_review(
                 workflow.model,
@@ -209,7 +203,7 @@ def create_verification_nodes(
                 "candidate_fingerprints": fingerprints,
                 "repair_issues": [{key: getattr(issue, key) for key in ("code", "summary", "evidence", "repair_hint")}
                                   for issue in result.blocking_issues],
-                "repair_file_manifest": snapshot_file_manifest(snapshot) if uses_vue_snapshot else [],
+                "repair_file_manifest": manifest, "repair_source_sizes": sizes,
             }, result.passed, "QUALITY_REVIEW_FAILED", diagnostic)
         review_context = {
             **state["context"],
@@ -257,7 +251,7 @@ def create_verification_nodes(
             "quality_passed": passed, "repair_feedback": feedback, "review_diagnostics": diagnostic,
             "candidate_fingerprints": fingerprints,
             "repair_issues": [issue.model_dump() for issue in result.issues] if isinstance(result, SingleReviewResult) else [],
-            "repair_file_manifest": snapshot_file_manifest(snapshot) if uses_vue_snapshot else [],
+            "repair_file_manifest": manifest, "repair_source_sizes": sizes,
         }, passed, "QUALITY_REVIEW_FAILED", diagnostic)
 
     async def repair(state: WorkflowState) -> dict[str, Any]:

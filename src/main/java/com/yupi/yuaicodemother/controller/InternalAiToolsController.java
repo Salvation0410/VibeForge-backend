@@ -87,6 +87,10 @@ public class InternalAiToolsController {
         }
         InternalAiTool tool = parseTool(request.toolName());
         Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+        if (tool == InternalAiTool.VUE_PATCH_VALIDATE) {
+            // 候选源码只在内存及短期临时文件中检查，不进入幂等缓存。
+            return ResultUtils.success(validatePatch(request.appId(), arguments));
+        }
         if (tool == InternalAiTool.VUE_SOURCE_SNAPSHOT) {
             validateVueSourceSnapshotArguments(arguments);
             // 源码快照只瞬时读取，避免把大段源码写入 Redis 成功结果缓存。
@@ -147,7 +151,29 @@ public class InternalAiToolsController {
             case ARTIFACT_PUBLISH -> publishArtifact(appId, requestId, args);
             case PROJECT_BUILD -> buildProject(appId, requestId, args);
             case VUE_SOURCE_SNAPSHOT -> vueSourceSnapshot(appId, args);
+            case VUE_PATCH_VALIDATE -> validatePatch(appId, args);
         };
+    }
+
+    private Map<String, Object> validatePatch(long appId, Map<String, Object> args) {
+        if (args.size() != 2 || !"VUE_PROJECT".equals(args.get("codeGenType"))
+                || !(args.get("candidates") instanceof java.util.List<?> items) || items.isEmpty() || items.size() > 2) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "候选补丁参数非法");
+        }
+        var candidates = new java.util.ArrayList<Map<String, String>>();
+        var paths = new java.util.HashSet<String>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> candidate) || candidate.size() != 2
+                    || !(candidate.get("path") instanceof String path) || !(candidate.get("content") instanceof String content)
+                    || path.length() > 180 || !path.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
+                    || content.length() > 12000 || !paths.add(path)) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "候选补丁文件非法");
+            }
+            // 复用文件工具的穿越及符号链接检查；校验本身不写项目目录。
+            sandboxPath(appId, Map.of("codeGenType", "VUE_PROJECT", "relativeFilePath", path), "relativeFilePath", false);
+            candidates.add(Map.of("path", path, "content", content));
+        }
+        return projectBuilder.validatePatchCandidates(projectRoot(appId, "VUE_PROJECT").toString(), candidates);
     }
 
     private Map<String, Object> vueSourceSnapshot(long appId, Map<String, Object> args) {
@@ -313,6 +339,10 @@ public class InternalAiToolsController {
         if (!result.built() && "VUE_COMPONENT_CONTRACT_FAILED".equals(result.errorCode())
                 && !result.componentIssues().isEmpty()) {
             response.put("componentIssues", result.componentIssues());
+        }
+        if (!result.built() && !result.sourceIssues().isEmpty()
+                && java.util.Set.of("VUE_DUPLICATE_ID", "VUE_NPM_BUILD_FAILED").contains(result.errorCode())) {
+            response.put("sourceIssues", result.sourceIssues());
         }
         return response;
     }

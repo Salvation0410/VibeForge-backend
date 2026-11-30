@@ -3,11 +3,14 @@
 from copy import deepcopy
 import json
 import hashlib
+import logging
 from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from ai_service.models.input_review import InputReviewError
 
+
+logger = logging.getLogger(__name__)
 
 HISTORY_MESSAGE_BYTES = 24 * 1024
 _PATH_FIELDS = ("relativeFilePath", "relativeDirPath", "query")
@@ -15,6 +18,19 @@ _PATH_FIELDS = ("relativeFilePath", "relativeDirPath", "query")
 
 def file_content_fingerprint(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def is_complete_file_read(item: dict[str, Any]) -> bool:
+    """只有成功且完整的有界源码读取才可累计纯读批次。"""
+    result = item.get("result", {})
+    path = item.get("arguments", {}).get("relativeFilePath")
+    content = result.get("content")
+    return (
+        item.get("tool") == "file_read" and isinstance(path, str) and bool(path)
+        and set(result) <= {"content", "ok"} and result.get("ok", True) is True
+        and isinstance(content, str) and len(content) <= 12000
+        and len(content.encode("utf-8", errors="surrogatepass")) <= 48000
+    )
 
 
 def visible_file_fingerprints(projected: dict[str, Any]) -> dict[str, str]:
@@ -29,28 +45,92 @@ def visible_file_fingerprints(projected: dict[str, Any]) -> dict[str, str]:
         path = str(PurePosixPath(path.replace("\\", "/")))
         if item.get("tool") in {"file_write", "file_modify", "file_delete"} and result.get("ok") is True:
             visible.pop(path, None)
-        if (item.get("tool") == "file_read" and set(result) <= {"content", "ok"}
-                and result.get("ok", True) is True and isinstance(content, str) and len(content) <= 12000
-                and len(content.encode("utf-8", errors="surrogatepass")) <= 48000):
+        if is_complete_file_read(item):
             visible[path] = file_content_fingerprint(content)
     return visible
 
 
-def _message_bytes(value: object) -> int:
+def initial_visible_file_fingerprints(projected: dict[str, Any]) -> dict[str, str]:
+    """仅首次生成的最终投影可见性，依赖全文算证据，省略路径绝不能算可见。"""
+    from ai_service.models.vue_dependencies import dependency_identity
+    visible = {dependency_identity(path): fingerprint
+               for path, fingerprint in visible_file_fingerprints(projected).items()}
+    for item in projected.get("vueDependencyContext", {}).get("files", []):
+        visible[dependency_identity(item["path"])] = file_content_fingerprint(item["content"])
+    return visible
+
+
+def _message_bytes(value: object, *, errors: str = "strict") -> int:
     # 工具结果先序列化进 HumanMessage，再进入预算检查的 JSON，必须计入两层转义。
     inner = json.dumps(value, ensure_ascii=False)
-    return len(json.dumps(inner, ensure_ascii=False).encode("utf-8"))
+    return len(json.dumps(inner, ensure_ascii=False).encode("utf-8", errors=errors))
 
 
-def _budget_error() -> InputReviewError:
-    return InputReviewError(
-        "VUE_CONTEXT_BUDGET_EXCEEDED",
-        "项目工具上下文超过本轮模型预算，压缩历史后仍无法完整提供当前文件。请分步处理较小文件；本轮已停止。",
-    )
+def source_message_bytes(content: str) -> int:
+    """只估算源码对两层 JSON 消息的贡献，字段、路径和指令另占空间。"""
+    return _message_bytes(content, errors="surrogatepass") - _message_bytes("")
 
 
-def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+def project_managed_patch_context(
+    context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool],
+) -> dict[str, Any]:
+    """托管读取连续执行，只发送最后一批且必须和选择顺序完全一致。"""
+    paths = context["repairPatch"]["readFiles"]
+    reads = context.get("toolResults", [])[-len(paths):] if paths else []
+    if not paths or [item.get("arguments", {}).get("relativeFilePath") for item in reads] != paths or any(
+        not is_complete_file_read(item) or not item["result"]["content"]
+        for item in reads
+    ):
+        logger.warning("Vue managed patch context rejected reason=INCOMPLETE_READ_SET file_count=%d", len(paths))
+        raise VueContextBudgetError("MANAGED_READ_SET", "INCOMPLETE_READ_SET")
+    projected = {**context, "toolResults": reads}
+    try:
+        require_vue_budget("MANAGED_READ_SET", reads, lambda: fits(projected))
+    except VueContextBudgetError as exc:
+        logger.warning("Vue managed patch context rejected reason=%s file_count=%d history_bytes=%d history_limit=%d",
+                       exc.reason, len(reads), exc.history_bytes, exc.history_limit)
+        raise
+    return projected
+
+
+class VueContextBudgetError(InputReviewError):
+    """只携带内部判定和数值；公开错误保持原样，不持有候选或工具结果。"""
+
+    def __init__(self, stage: str, reason: str, history_bytes: int | None = None):
+        self.stage, self.reason = stage, reason
+        self.history_bytes, self.history_limit = history_bytes, HISTORY_MESSAGE_BYTES
+        self.input_bytes: int | None = None
+        self.input_limit: int | None = None
+        super().__init__(
+            "VUE_CONTEXT_BUDGET_EXCEEDED",
+            "项目工具上下文超过本轮模型预算，压缩历史后仍无法完整提供当前文件。请分步处理较小文件；本轮已停止。",
+        )
+
+
+def require_vue_budget(stage: str, history: object, fits: Callable[[], bool]) -> None:
+    history_bytes = _message_bytes(history)
+    history_exceeded = history_bytes > HISTORY_MESSAGE_BYTES
+    try:
+        # 必须保留的载荷独立判断两层；可选试放继续短路且不记拒绝。
+        input_exceeded = not fits()
+    except InputReviewError as exc:
+        if not history_exceeded or stage == "MANAGED_READ_SET" or exc.code != "INPUT_INVALID":
+            raise
+        # 普通投影原先在历史超限时不进入输入测量，保留原错误优先级。
+        input_exceeded = False
+    if history_exceeded or input_exceeded:
+        reason = ("HISTORY_AND_MODEL_INPUT" if history_exceeded and input_exceeded
+                  else "HISTORY_BYTES" if history_exceeded else "MODEL_INPUT")
+        raise VueContextBudgetError(stage, reason, history_bytes)
+
+
+def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool],
+                        require: Callable[[str, dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """按新近程度选取完整结果；摘要显式标记省略，绝不截取半份源码。"""
+    if "sources" in context.get("vueDependencyContext", {}):
+        # 局部导入避免纯源码收集函数与原历史投影相互初始化。
+        from ai_service.models.vue_dependency_projection import project_dependency_context
+        return project_dependency_context(context, fits=fits)
     history = context.get("toolResults", [])
     if not history:
         return context
@@ -80,12 +160,15 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
             "result": {"contextOmitted": True, "reason": "superseded" if index in stale else "history_budget",
                        **({"ok": item["result"]["ok"]} if "ok" in item["result"] else {})},
         })
+    def require_payload(stage: str):
+        if require is not None:
+            require(stage, projected)
+        else:
+            require_vue_budget(stage, summaries, lambda: fits(projected))
+
     projected["toolResults"] = summaries
-    if _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
-        raise _budget_error()
+    require_payload("SUMMARIES")
     active = context.get("repairWork", {}).get("activePlan", {})
-    if context.get("repairPatch", {}).get("stage") == "patch":
-        active = {"files": context["repairPatch"]["readFiles"]}
     if active:
         # 活动工作集的最新完整结果要一起可见，不能轮流省略并诱导再次补读。
         required = set(active["files"])
@@ -94,8 +177,7 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
             if index not in stale and (path in required or (
                     index == len(history) - 1 and item.get("tool") != "file_read")):
                 summaries[index] = deepcopy(item)
-        if _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
-            raise _budget_error()
+        require_payload("ACTIVE_WORKSET")
         return projected
     # 最新结果是模型下一步操作的直接依据，放不下必须失败，不能诱导反复重读同一大文件。
     for index in range(len(history) - 1, -1, -1):
@@ -103,8 +185,8 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
             continue
         summary = summaries[index]
         summaries[index] = deepcopy(history[index])
-        if _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
+        if index == len(history) - 1:
+            require_payload("LATEST_RESULT")
+        elif _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
             summaries[index] = summary
-            if index == len(history) - 1:
-                raise _budget_error()
     return projected

@@ -5,7 +5,15 @@ tmp/
 /test/
 doc/
 test/
-scripts/
+# 仅公开本轮可复用浏览器探针与测试，其余本地验收脚本继续忽略。
+scripts/*
+!scripts/lib/
+scripts/lib/*
+!scripts/lib/headless-page.mjs
+!scripts/lib/vue-layout-probe.mjs
+!scripts/tests/
+scripts/tests/*
+!scripts/tests/vue-layout-probe.test.mjs
 sql/
 !sql/
 sql/*

@@ -106,7 +106,9 @@ async def test_real_injected_model_is_called_once_per_enhanced_case_and_report_i
     report = await evaluate(dataset, model=model, settings=SETTINGS)
     assert report["rewriteAttempts"] == len(model.contexts) == 6
     assert dataset.model_dump_json() == before
-    assert all(len(context["selectedSkills"]) == 5 for context in model.contexts)
+    assert all(len(context["selectedSkills"]) == 6 for context in model.contexts)
+    assert all({"id": "responsive-containment", "version": "1"} in context["selectedSkills"]
+               for context in model.contexts)
     assert all({"id": "control-consistency", "version": "2"} in context["selectedSkills"]
                for context in model.contexts)
     assert report["summary"]["enhanced"]["rewriteReady"] == 6

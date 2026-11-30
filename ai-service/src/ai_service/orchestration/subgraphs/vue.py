@@ -38,10 +38,16 @@ def build_vue_tool_subgraph(workflow, emitter, thread_id, terminal, *, node="vue
         prefix = call_id_prefix or (f"{state['request_id']}:vue-repair:{count}" if node == "repair"
                                     else f"{state['request_id']}:vue-generate")
         progress = initial_progress(context, prefix, datetime.now(UTC).isoformat())
+        # 只在正式首次生成保留已确认的依赖全文；修复/普通修改/legacy不改变既有工作集协议。
+        progress["dependency_context_enabled"] = (node == "vue_agent" and not legacy
+            and context.get("currentArtifact", {}).get("exists") is False)
+        progress["dependency_sources"] = {}
+        progress.update(initial_handoff_enabled=progress["dependency_context_enabled"],
+                        initial_confirmed_files=[], initial_visible_repeats=0)
         if node == "repair" and not legacy:
             progress["repair_work"] = initial_repair_work(state.get("repair_issues"), state.get("repair_file_manifest"))
             if progress["repair_work"] and callable(getattr(workflow.model, "repair_patch", None)):
-                progress["managed_patch"] = initial_managed_patch(progress["repair_work"])
+                progress["managed_patch"] = initial_managed_patch(progress["repair_work"], state.get("repair_source_sizes", {}))
                 progress["repair_work"] = {}
         return {
             "context": context, "repair_count": count, "token_usage": {}, "finish_reason": None,
@@ -66,7 +72,7 @@ def build_vue_tool_subgraph(workflow, emitter, thread_id, terminal, *, node="vue
                             datetime.fromisoformat(state["vue_loop"]["started_at"]))
         # 出口已将历史和文本组装进公共字段，清空私有副本避免末尾检查点重复保存。
         return {**update, "vue_tool_results": [],
-                "vue_loop": {**state["vue_loop"], "content_parts": []}}
+                "vue_loop": {**state["vue_loop"], "content_parts": [], "dependency_sources": {}}}
 
     # 仅阶段输出回传父图；vue_loop、待执行参数和游标均不泄漏。
     is_repair = node == "repair" and not legacy

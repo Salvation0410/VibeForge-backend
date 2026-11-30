@@ -20,7 +20,8 @@ public enum InternalAiTool {
     ARTIFACT_VALIDATE("artifact_validate", false, "artifact_validation"),
     ARTIFACT_PUBLISH("artifact_publish", false),
     PROJECT_BUILD("project_build", false),
-    VUE_SOURCE_SNAPSHOT("vue_source_snapshot", false);
+    VUE_SOURCE_SNAPSHOT("vue_source_snapshot", false),
+    VUE_PATCH_VALIDATE("vue_patch_validate", false);
 
     private static final Map<String, InternalAiTool> BY_EXTERNAL_NAME;
 

@@ -27,6 +27,7 @@ MODEL_TOOL_NAMES = {
 
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 VALID_CASES = {
+    "vue_patch_validate": ({"codeGenType": "VUE_PROJECT", "candidates": [{"path": "src/App.vue", "content": "<template/>"}]}, {"version": 1, "status": "ok", "issues": []}),
     "image_search": (
         {"query": "travel landscape", "codeGenType": "VUE_PROJECT"},
         {"ok": True, "images": [{"url": "https://images.pexels.com/photos/1/a.jpg", "description": "景色"}]},

@@ -192,18 +192,19 @@ class VueEventCheckTest {
         List<String> checks = new ArrayList<>();
         var builder = new VueProjectBuilder((cwd, command, timeout) -> {
             if (!command.getFirst().equals("node")) return new VueProjectBuilder.CommandResult(0, "ok", "");
-            String mode = command.contains("--events") ? "events" : command.contains("--anchors") ? "anchors" : "props";
+            String mode = command.contains("--ids") ? "ids" : command.contains("--events") ? "events" : command.contains("--anchors") ? "anchors" : "props";
             checks.add(mode);
             return new VueProjectBuilder.CommandResult(0, switch (mode) {
                 case "events" -> payload().replace("\"argumentChecked\":0", "\"argumentChecked\":1")
                         .replace("\"argumentAdvisories\":[]", "\"argumentAdvisories\":[{\"kind\":\"IGNORED_LITERAL_VARIANTS\",\"file\":\"src/App.vue\",\"component\":\"HeroSection\",\"event\":\"shop-now\"}]");
                 case "anchors" -> VueAnchorCheckTest.OK;
+                case "ids" -> "{\"version\":1,\"issues\":[]}";
                 default -> "{\"version\":1,\"status\":\"ok\",\"checkedComponents\":1,\"checkedUsages\":1,\"skippedFiles\":0,\"skippedUsages\":0,\"truncated\":false,\"issues\":[]}";
             }, "");
         });
         var result = builder.buildProjectDetailed(directory.toString());
         assertTrue(result.built());
-        assertEquals(List.of("props", "events", "anchors"), checks);
+        assertEquals(List.of("props", "events", "anchors", "ids"), checks);
         assertTrue(result.message().contains("必填属性"));
         assertTrue(result.message().contains("事件"));
         assertTrue(result.message().contains("锚点"));
@@ -233,7 +234,7 @@ class VueEventCheckTest {
             List<String> checks = new ArrayList<>();
             var builder = new VueProjectBuilder((cwd, command, timeout) -> {
                 if (!command.getFirst().equals("node")) return new VueProjectBuilder.CommandResult(0, "ok", "");
-                String mode = command.contains("--events") ? "events" : command.contains("--anchors") ? "anchors" : "props";
+                String mode = command.contains("--ids") ? "ids" : command.contains("--events") ? "events" : command.contains("--anchors") ? "anchors" : "props";
                 checks.add(mode);
                 return new VueProjectBuilder.CommandResult(0, mode.equals("props") ? props : output, "");
             });

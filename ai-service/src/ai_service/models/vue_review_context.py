@@ -1,4 +1,4 @@
-"""构造 Vue 单 Reviewer 的证据输入，不修改生成和修复的持久化上下文。"""
+"""构造 Vue 单/多 Reviewer 的有界证据输入，不修改生成和修复的持久化上下文。"""
 
 from typing import Any
 

@@ -19,9 +19,28 @@ def valid_component_issues(build):
                             for key in ("component", "prop")) for issue in issues))
 
 
+def valid_source_issues(build):
+    """只接受构建失败且版本契约中定义的两类来源证据。"""
+    code = build.get("errorCode")
+    issues = build.get("sourceIssues")
+    if (build.get("built") is not False or code not in {"VUE_NPM_BUILD_FAILED", "VUE_DUPLICATE_ID"}
+            or not isinstance(issues, list) or not 1 <= len(issues) <= 4):
+        return False
+    is_export = code == "VUE_NPM_BUILD_FAILED"
+    symbol = r"[$A-Za-z_][$A-Za-z_0-9]{0,79}" if is_export else r"[A-Za-z][A-Za-z0-9_-]{0,79}"
+    suffix = ".js" if is_export else ".vue"
+    return all(isinstance(issue, dict) and set(issue) == {"file", "relatedFile", "symbol"}
+               and all(safe_repair_path(issue[key]) and len(issue[key]) <= 180
+                       and re.fullmatch(r"[A-Za-z0-9_./-]+", issue[key])
+                       for key in ("file", "relatedFile"))
+               and issue["file"].endswith(".vue") and issue["relatedFile"].endswith(suffix)
+               and isinstance(issue["symbol"], str) and re.fullmatch(symbol, issue["symbol"]) for issue in issues)
+
+
 def component_repair_issues(build, snapshot):
     """仅用当前完整有界快照形成路径白名单；不会把快照源码整体送给修复模型。"""
-    if not valid_component_issues(build):
+    is_source = valid_source_issues(build)
+    if not is_source and not valid_component_issues(build):
         return [], []
     manifest = snapshot_file_manifest(snapshot)
     if (not manifest or snapshot.get("truncated") is not False
@@ -29,8 +48,20 @@ def component_repair_issues(build, snapshot):
             or type(snapshot.get("includedFileCount")) is not int or snapshot["includedFileCount"] != len(manifest)
             or type(snapshot.get("eligibleFileCount")) is not int or snapshot["eligibleFileCount"] != len(manifest)
             or any(not isinstance(item.get("content"), str) or item.get("truncated") is not False
-                   for item in snapshot["files"])
-            or any(issue["file"] not in manifest for issue in build["componentIssues"])):
+                   for item in snapshot["files"])):
+        return [], []
+    if is_source:
+        evidence = build["sourceIssues"]
+        if any(item["file"] not in manifest or item["relatedFile"] not in manifest for item in evidence):
+            return [], []
+        exports = build["errorCode"] == "VUE_NPM_BUILD_FAILED"
+        summary = "本地具名导入缺少对应导出" if exports else "同时渲染的模板含重复 ID"
+        hint = ("对照导入和导出修复现有模块接口，保留现有数据和功能。" if exports else
+                "让一个组件负责该标题和 ID，确保相关 aria-labelledby 仍准确指向标题。")
+        return [{"code": "TECHNICAL_ERROR", "summary": summary,
+                 "evidence": f"{item['file']} 与 {item['relatedFile']}：{item['symbol']}",
+                 "repair_hint": hint} for item in evidence], manifest
+    if any(issue["file"] not in manifest for issue in build["componentIssues"]):
         return [], []
     grouped = {}
     for item in build["componentIssues"]:
