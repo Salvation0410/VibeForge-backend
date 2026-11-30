@@ -131,6 +131,50 @@ async def test_rejected_batch_shared_two_retries_no_partial_write(settings, mode
     assert len(model.calls) == (3 if mode == "select" else 4)
 
 
+def test_read_preflight_counts_escaped_source_and_envelope_with_unknown_sizes():
+    from ai_service.models.vue_context import _message_bytes, estimate_managed_read_bytes, source_message_bytes
+
+    paths = FILES[:2]
+    content = '引号 " 和反斜杠 \\，下一行\n'
+    expected = [{"toolCallId": "", "tool": "file_read", "arguments": {"relativeFilePath": path},
+                 "result": {"content": content if path == paths[0] else ""}} for path in paths]
+    assert estimate_managed_read_bytes(paths, {paths[0]: source_message_bytes(content)}) == _message_bytes(expected)
+
+
+@pytest.mark.parametrize("shrink", [True, False])
+async def test_oversized_selection_replans_before_reads(settings, shrink, caplog):
+    from ai_service.models.vue_context import source_message_bytes
+
+    class SelectingModel(ManagedModel):
+        async def repair_patch(self, context):
+            selection = context["repairPatch"]
+            if shrink and selection["stage"] == "select" and selection.get("feedback"):
+                self.read_files = FILES[:1]
+            return await super().repair_patch(context)
+
+    model = SelectingModel(read_files=FILES[:3])
+    gateway = ManagedGateway()
+    for path in FILES[:3]:
+        gateway.sources[path] = "old " + "x" * 8300
+    sizes = {path: source_message_bytes(gateway.sources[path]) for path in FILES[:3]}
+    graph, _ = managed_graph(settings, model, gateway)
+    state = managed_input(repair_source_sizes=sizes, tool_call_count=26)
+    if shrink:
+        result = await graph.ainvoke(state)
+        assert result["tool_call_count"] == 28
+        assert [call["name"] for call in gateway.calls] == ["file_read", "vue_patch_validate", "file_modify"]
+        assert [context["repairPatch"]["stage"] for _, context in model.calls] == ["select", "select", "patch"]
+        assert model.calls[1][1]["repairPatch"]["issue"] == ISSUE
+    else:
+        with pytest.raises(ValueError, match="VUE_REPAIR_PLAN_INVALID"):
+            await graph.ainvoke(state)
+        assert not gateway.calls
+        assert len(model.calls) == 3
+    assert "读取预算" in model.calls[1][1]["repairPatch"]["feedback"]
+    assert "reason=READ_SET_TOO_LARGE" in caplog.text
+    assert FILES[0] not in caplog.text and "xxxx" not in caplog.text
+
+
 async def test_shared_budget_does_not_allow_reads_to_take_last_write_tool(settings):
     gateway = ManagedGateway()
     graph, _ = managed_graph(settings, gateway=gateway)

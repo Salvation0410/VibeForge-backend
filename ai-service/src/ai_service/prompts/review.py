@@ -25,6 +25,18 @@ summary 最多 160 字符，evidence 和 repair_hint 各最多 240 字符，三�
 证据只引用给定候选或上下文中可见事实，不能假设看过浏览器、隐藏文件或未提供的当前基线。"""
 
 
+# 纠偏仅使用本地校验归类对应的固定文案。
+VUE_REVIEW_SIZE_CORRECTIONS = {
+    "ISSUE_COUNT_EXCEEDED": "issues 只保留最重要的、最多 4 条阻断问题。",
+    "SUMMARY_TOO_LONG": "summary 最多 160 字符，只概括问题本身。",
+    "EVIDENCE_TOO_LONG": "evidence 最多 240 字符，只写一条可核对的事实。",
+    "REPAIR_HINT_TOO_LONG": "repair_hint 最多 240 字符，只给出最小修复建议。",
+    "SUMMARY_EMPTY": "summary 必须包含非空的问题摘要。",
+    "EVIDENCE_EMPTY": "evidence 必须包含非空且可核对的证据。",
+    "REPAIR_HINT_EMPTY": "repair_hint 必须包含非空的最小修复建议。",
+}
+
+
 VUE_REVIEW_EVIDENCE_INSTRUCTIONS = """Vue 审查以 artifact 中的本轮源码快照为实际实现，currentArtifact 仅为修改前的保留基线，历史需求不是本轮待补做清单。
 imageUsagePolicy 为 optional 时，imageAssets 是可选参考，未使用不能单独作为阻断问题；required 按用户明确配图要求核对。缺少策略字段时沿用已有图片约束，不将可选素材当成用户新增需求。
 逐项沿可见代码核对用户当前要求的交互，不以组件名称、完成声明或 build.built=true 代替核对：

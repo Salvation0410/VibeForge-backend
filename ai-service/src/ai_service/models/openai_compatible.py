@@ -18,7 +18,7 @@ from ai_service.models.vue_context import (
 from ai_service.models.vue_repair import valid_repair_plan
 from ai_service.models.vue_patch import PATCH_INSTRUCTIONS, PatchOutputError, parse_patch_payload
 from ai_service.models.vue_review_context import vue_review_context
-from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS
+from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS, VUE_REVIEW_SIZE_CORRECTIONS
 from ai_service.models.generation_brief import GenerationBrief
 from ai_service.models.preparation_diagnostics import PreparationFailure
 from ai_service.models.single_quality_review import SingleReviewOutputError, SingleReviewResult, parse_single_review
@@ -303,6 +303,9 @@ class OpenAICompatibleModel:
                     raise
                 # 使用同一候选重新审查，格式纠偏不把供应商的无效回答反馈给模型。
                 correction = "\n重新独立审查同一候选。仅输出符合上述字段、枚举和长度约束的一个 JSON 对象。"
+                for kind in getattr(exc, "schema_kinds", ()):
+                    if kind in VUE_REVIEW_SIZE_CORRECTIONS:
+                        correction += "\n" + VUE_REVIEW_SIZE_CORRECTIONS[kind]
                 messages = [SystemMessage(content=instructions + correction), *messages[1:]]
         raise AssertionError("审查尝试未产生结果")
 

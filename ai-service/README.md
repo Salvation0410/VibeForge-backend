@@ -131,7 +131,7 @@ Vue 模型请求最终因预算被本地拒绝时，编排记录一条 `Vue cont
 
 新初始化的正式repairWork在每个问题第一次建立计划前，可省略repairPlan，仅用file_read预读安全清单内最多4次必要依赖；重复/失败也占次数，整批校验后才执行并计入60共享工具，每轮仍最多两个。repairWork.phase/preReadRemaining指引预读或编辑，额度为零可直接建计划，不能继续纯读耗尽最后写入工具。建立计划即关闭该问题预读，活动集读写仍最多3文件；不能撤销计划或换集重获预读。非末项合法完成声明为下一问题重置预读，旧checkpoint缺私有计数不自动启用。预读结果沿原24KiB完整历史投影，可能省略旧结果；活动集仍要求最新完整结果同时放入24KiB及实际输入预算，超限明确失败，不裁半份源码。最后一项合法声明直接交回原图片/文件检查及构建/Reviewer，省去额外结束模型轮次；错误/重复声明仍拒绝，合法响应后清除过期repairPlanFeedback。私有预读计数仅子图保存及恢复，不进父图/公共事件/日志；超限沿原停滞错误及固定诊断，不能据旧摘要倒推预读细节。不新增正式修复额度或放宽质量门禁，不保证依赖足够、修改收敛或浏览器交互正确；首次生成、普通修改、legacy及无安全问题清单沿原路径。
 
-托管补丁拒绝时，用固定类别区分 JSON、载荷字段与条目、目标未读、旧片段未命中或多处命中。日志保存枚举，纠偏只使用固定提示，沿原格式重试额度。
+托管补丁选择读取文件时，按快照或最近成功读写得到的源码大小估值，加上两层 JSON 转义后的最小工具封装做预检。估算超过 24 KiB 时，在发起读取前以 `READ_SET_TOO_LARGE` 退回当前问题重选并消耗一次原有纠偏。缺少估值的文件只计封装，读取后按真实载荷检查历史字节和模型总输入。托管补丁拒绝时，用固定类别区分 JSON、载荷字段与条目、目标未读、旧片段未命中或多处命中。日志保存枚举，纠偏只使用固定提示，沿原格式重试额度。
 
 当 `patch` 响应涉及三个或更多不同写目标（`PATCH_FILES`），整批拒绝，不预检、不写入。下一次模型调用保留同一问题和完整读取，明确区分只读依赖与一到两个必要写目标，并要求重做完整 `patches`；不会自动裁掉多余目标或重读文件。仍共享每阶段两次格式纠偏，持续违规返回 `VUE_REPAIR_PLAN_INVALID`；不增加模型工具、上下文或正式修复额度。固定反馈和分类日志不包含违规响应内容。
 
@@ -149,7 +149,7 @@ v3 的14字段另含 `argumentChecked/argumentSkipped/argumentAdvisories`：仅�
 
 验证子图私有 `verification_history` 按轮次记录产物校验、构建和质量审查的固定判定、错误码、问题码及工具/读写/重复读取计数，最多36项。Vue修复的白名单异常出口最佳努力保存repair/ERROR及可见重复、补读计数；没有完成或结果未知的工具不能被计为成功。保存失败不覆盖原错误，取消继续传播。同轮同阶段重放替换旧项；新候选清空当前审查诊断并保留历史。两次严格白名单投影后进入PostgreSQL `ai_workflow_status.status_payload`，后续缺少私有字段的父图节点保留已保存历史，沿用原TTL，不新增表迁移。诊断不进入模型或公共事件，不保存源码、路径、供应商正文或Reviewer理由；数据库故障或非白名单异常仍可能没有现场摘要，不能据摘要还原完整审查意见。
 
-单 Reviewer 输出解析异常额外记录固定 `outputReason`：`INCOMPLETE`、`RESPONSE_TOO_LARGE`、`DUPLICATE_KEY`、`INVALID_JSON`、`INVALID_SCHEMA`、`VERDICT_ISSUES_MISMATCH`、`FEEDBACK_TOO_LARGE` 或 `UNCLASSIFIED`。结束原因优先，其后依次检查响应大小、JSON、schema、判定组合及反馈大小；只看固定验证类型，不保存原始解析错误。正常结果日志为 `NONE`。公共错误仍为 `QUALITY_REVIEW_INVALID_OUTPUT` 或 `QUALITY_REVIEW_INCOMPLETE`，正式 Vue 单 Reviewer 默认只对同一候选进行一次格式纠偏，覆盖非法 JSON、重复键、schema 或判定组合错误及反馈过长。纠偏不附带原响应，结束不完整、传输错误和取消直接传播。`AI_SERVICE_VUE_REVIEW_FORMAT_RETRY=false` 可关闭。`AI_SERVICE_VUE_REVIEW_RESPONSE_FORMAT` 默认 `text`，确认供应商支持后可设为 `json_object`，本地严格校验始终有效。日志追加尝试序号和固定 schema 违规类别。纠偏使用额外模型调用，沿用现有源码修复和工具计数。
+单 Reviewer 输出解析异常额外记录固定 `outputReason`：`INCOMPLETE`、`RESPONSE_TOO_LARGE`、`DUPLICATE_KEY`、`INVALID_JSON`、`INVALID_SCHEMA`、`VERDICT_ISSUES_MISMATCH`、`FEEDBACK_TOO_LARGE` 或 `UNCLASSIFIED`。结束原因优先，其后依次检查响应大小、JSON、schema、判定组合及反馈大小；只看固定验证类型，不保存原始解析错误。正常结果日志为 `NONE`。公共错误仍为 `QUALITY_REVIEW_INVALID_OUTPUT` 或 `QUALITY_REVIEW_INCOMPLETE`，正式 Vue 单 Reviewer 默认只对同一候选进行一次格式纠偏，覆盖非法 JSON、重复键、schema 或判定组合错误及反馈过长。纠偏不附带原响应，结束不完整、传输错误和取消直接传播。`AI_SERVICE_VUE_REVIEW_FORMAT_RETRY=false` 可关闭。`AI_SERVICE_VUE_REVIEW_RESPONSE_FORMAT` 默认 `text`，确认供应商支持后可设为 `json_object`，本地严格校验始终有效。日志追加尝试序号和固定 schema 违规类别。字段过长、空文本及问题数量超限分别记录固定字段类别，正式 Vue 重试按类别追加对应长度或非空要求。纠偏使用额外模型调用，沿用现有源码修复和工具计数。
 
 解析异常节点在原样抛出前，最佳努力通过既有双白名单保存 `quality_review/ERROR` 历史，仅此类记录允许 `outputReason`，且问题数为零。普通保存或日志失败不能替换解析错误；取消继续传播。该摘要写入不意味着异常节点完成、图检查点成功或请求可恢复，数据库不可用时仍可能缺失该记录；诊断不进入父图、修复模型或公共事件。历史未知格式不能由本机制追溯还原，多 Reviewer 路径保持原行为。
 

@@ -12,6 +12,7 @@ OUTPUT_FAILURE_REASONS = frozenset({
     "INVALID_SCHEMA", "VERDICT_ISSUES_MISMATCH", "FEEDBACK_TOO_LARGE", "UNCLASSIFIED",
 })
 _VERDICT_MISMATCH_TYPE = "single_review_verdict_issues_mismatch"
+_SIZE_FIELDS = {"summary": "SUMMARY", "evidence": "EVIDENCE", "repair_hint": "REPAIR_HINT"}
 
 
 IssueCode = Literal[
@@ -61,6 +62,21 @@ class SingleReviewOutputError(ValueError):
         )
 
 
+def _schema_kind(error: dict) -> str:
+    # 只识别自有 schema 的固定位置，模型提交的键名和列表下标不进入诊断。
+    kind, loc = error["type"], error["loc"]
+    if kind == "too_long" and loc == ("issues",):
+        return "ISSUE_COUNT_EXCEEDED"
+    if kind in {"string_too_short", "string_too_long"} and len(loc) == 3 and loc[0] == "issues" and type(loc[1]) is int:
+        prefix = _SIZE_FIELDS.get(loc[2])
+        if prefix is not None:
+            return f"{prefix}_EMPTY" if kind == "string_too_short" else f"{prefix}_TOO_LONG"
+    kinds = {"missing": "MISSING", "extra_forbidden": "EXTRA", "literal_error": "ENUM",
+             "string_type": "TYPE", "list_type": "TYPE", "model_type": "TYPE",
+             "string_too_short": "SIZE", "string_too_long": "SIZE", "too_long": "SIZE"}
+    return kinds.get(kind, "OTHER")
+
+
 class _DuplicateReviewKey(ValueError):
     """仅用于解析控制流，不携带原始 JSON 键或值。"""
 
@@ -100,11 +116,8 @@ def parse_single_review(raw: str, finish_reason: str | None) -> SingleReviewResu
             item["type"] == _VERDICT_MISMATCH_TYPE for item in errors
         ) else "INVALID_SCHEMA"
         error = SingleReviewOutputError(reason=reason)
-        kinds = {"missing": "MISSING", "extra_forbidden": "EXTRA", "literal_error": "ENUM",
-                 "string_type": "TYPE", "list_type": "TYPE", "model_type": "TYPE",
-                 "string_too_short": "SIZE", "string_too_long": "SIZE", "too_long": "SIZE"}
         if reason == "INVALID_SCHEMA":
-            error.schema_kinds = tuple(sorted({kinds.get(item["type"], "OTHER") for item in errors}))
+            error.schema_kinds = tuple(sorted({_schema_kind(item) for item in errors}))
         raise error from None
     except (ValueError, TypeError, RecursionError):
         raise SingleReviewOutputError() from None

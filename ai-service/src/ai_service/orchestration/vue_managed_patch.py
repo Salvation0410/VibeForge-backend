@@ -9,7 +9,9 @@ from dataclasses import asdict
 
 from ai_service.models.input_review import InputContextBudgetError, InputReviewError
 from ai_service.models.tool_contract import validate_vue_tool_call, validate_tool_result, ToolContractValidationError
-from ai_service.models.vue_context import HISTORY_MESSAGE_BYTES, VueContextBudgetError, source_message_bytes
+from ai_service.models.vue_context import (
+    HISTORY_MESSAGE_BYTES, VueContextBudgetError, estimate_managed_read_bytes, source_message_bytes,
+)
 from ai_service.models.vue_patch import PatchMatchError, PatchOutputError, parse_patch_payload, patch_tools
 from ai_service.orchestration.routing import _raise_for_incomplete_model_turn
 from ai_service.orchestration.vue_budget import (
@@ -23,6 +25,7 @@ _PATCH_FEEDBACK = {
     "PATCH_FIELDS": "使用当前阶段要求的顶层字段，删除所有额外字段。",
     "PATCH_COUNT": "返回非空数组，select 最多四个文件，patch 最多十二项替换。",
     "READ_PATHS": "readFiles 只使用清单中的唯一相对路径。",
+    "READ_SET_TOO_LARGE": "已选文件按已知源码大小估算超出读取预算。仍处理当前问题，只选最小必要的文件集合，并为工具字段留出空间。",
     "PATCH_ENTRY": "每项只含 path、old、new。新增代码时使用非空的现有片段作 old，并在 new 中保留该片段后插入新代码。",
     "PATCH_FILES": "补丁最多涉及两个已读文件。",
     "UNREAD_PATH": "目标文件不在本轮 readFiles 中。只修改已完整读取的文件。",
@@ -92,6 +95,9 @@ def create_managed_patch_nodes(workflow, emitter, thread_id):
                     raise ValueError("读取范围错误")
                 if len(paths) >= remaining:
                     raise ValueError("读取没有保留写额度")
+                # 已知估值已超限时，整批退回当前问题的选择阶段，避免消耗读取额度。
+                if estimate_managed_read_bytes(paths, managed.get("source_sizes", {})) > HISTORY_MESSAGE_BYTES:
+                    raise PatchOutputError("READ_SET_TOO_LARGE")
                 calls = [{"name": "file_read", "arguments": {"relativeFilePath": path}} for path in paths]
                 managed.update(read_files=list(paths), sources={}, stage="read")
             else:

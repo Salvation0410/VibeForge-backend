@@ -671,6 +671,47 @@ async def test_vue_single_review_rechecks_same_candidate_once(second, caplog):
     assert 'review-secret' not in str(last) and 'review-secret' not in caplog.text
     assert 'outputReason=INVALID_SCHEMA attempt=1' in caplog.text
 
+@pytest.mark.parametrize(("field", "value", "count", "diagnostic", "hint", "recover"), [
+    ("summary", "x" * 161, 1, "SUMMARY_TOO_LONG", "summary 最多 160 字符", True),
+    ("evidence", "review-private-value" * 20, 1, "EVIDENCE_TOO_LONG", "evidence 最多 240 字符", True),
+    ("repair_hint", "x" * 241, 1, "REPAIR_HINT_TOO_LONG", "repair_hint 最多 240 字符", True),
+    ("summary", " ", 1, "SUMMARY_EMPTY", "summary 必须包含非空", True),
+    ("evidence", " ", 1, "EVIDENCE_EMPTY", "evidence 必须包含非空", True),
+    ("repair_hint", " ", 1, "REPAIR_HINT_EMPTY", "repair_hint 必须包含非空", True),
+    ("summary", "短摘要", 5, "ISSUE_COUNT_EXCEEDED", "最多 4 条阻断问题", True),
+    ("evidence", "review-private-value" * 20, 1, "EVIDENCE_TOO_LONG", "evidence 最多 240 字符", False),
+])
+async def test_vue_single_review_targets_size_violation(field, value, count, diagnostic, hint, recover, caplog):
+    import logging
+    from ai_service.models.single_quality_review import SingleReviewOutputError
+
+    model = model_with_response("")
+    model._settings = SimpleNamespace(vue_review_response_format="text", vue_review_format_retry=True)
+    issue = {"code": "FUNCTIONAL_ERROR", "summary": "摘要", "evidence": "证据", "repair_hint": "建议"}
+    invalid = json.dumps({"verdict": "REPAIR", "issues": [{**issue, field: value}] * count}, ensure_ascii=False)
+    valid = json.dumps({"verdict": "REPAIR", "issues": [issue]}, ensure_ascii=False)
+    calls = []
+
+    async def invoke(messages, **options):
+        calls.append(messages)
+        content = valid if recover and len(calls) == 2 else invalid
+        return SimpleNamespace(content=content, response_metadata={"finish_reason": "stop"})
+
+    model._invoke = invoke
+    with caplog.at_level(logging.INFO):
+        context = {"codeGenType": "VUE_PROJECT", "prompt": "检查趋势组件"}
+        if recover:
+            assert (await model.review("候选源码", context)).verdict == "REPAIR"
+        else:
+            with pytest.raises(SingleReviewOutputError, match="QUALITY_REVIEW_INVALID_OUTPUT"):
+                await model.review("候选源码", context)
+    assert len(calls) == 2
+    assert calls[0][1:] == calls[1][1:]
+    assert hint in calls[1][0].content.removeprefix(calls[0][0].content)
+    assert diagnostic in caplog.text
+    assert "review-private-value" not in str(calls) and "review-private-value" not in caplog.text
+
+
 @pytest.mark.parametrize(('response', 'reason'), [
     ('not JSON', 'PATCH_JSON'),
     ('{"toolCalls":[]}', 'PATCH_FIELDS'),
