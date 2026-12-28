@@ -4,11 +4,11 @@
 
 | 项目 | 当前记录 |
 |---|---|
-| 最近更新 | 2026-12-28，阶段2 |
+| 最近更新 | 2026-12-28，阶段3 |
 | 起始基线 | 后端仓库 `dev@ca9ccd0`，交接分支 `codex/ai-quality-handoff` |
-| 当前进度 | 四个治理阶段已验收 2/4 |
-| 下一项 | **3.1** 将 R01–R15 映射到实际测试，核实 Java/Node 依赖。 |
-| 未决事项 | 两项真实 PostgreSQL 测试未启用，全量覆盖率另行核对。当前分支依赖 codex/ai-quality-handoff。 |
+| 当前进度 | 四个治理阶段已验收 3/4 |
+| 下一项 | **4.1** 统一离线、Java/Node 检查入口并接入 CI。 |
+| 未决事项 | 前端依赖不完整，使用 scripts/quality 独立编译器。PR 依赖交接提交 ba6fa30。 |
 | 后续顺序 | 1 质量基础 → 2 工作流状态 → 3 历史回归 → 4 自动门禁 → A 降低重复读取 → B 提高首次成功率 → C 验证实际功能 |
 
 用户要求按顺序推进。每轮可以完成一项或多项，前一阶段验收有证据后再进入下一阶段。新会话先读 [仓库协作规则](../AGENTS.md) 和本页，核对实际分支、最近提交及工作区。若交接分支尚未合入目标分支，保留其依赖关系，避免从缺少本页的旧基线重新开始。按仓库规则为本轮建独立分支。
@@ -52,19 +52,22 @@
 
 ### 3. 固化历史 Bug 回归
 
-- [ ] **3.1** 将下表每个编号映射到实际测试文件和函数，记录覆盖、缺口及最近结果。优先查找已有测试，避免重复建设。
-- [ ] **3.2** 缺失场景用 Fake Model、固定工具返回值或跨服务契约夹具补齐。对新发现的缺陷，先记录失败复现再修复。已修复的历史问题可用反例验证断言有效性。
-- [ ] **3.3 验收** R01–R14 逐项有通过证据，关键跳过项明确列出并补验。R15 在此阶段定义固定页面和可观察的预期，浏览器执行归入 C，不能提前记为交互通过。
+- [x] **3.1** 将下表每个编号映射到实际测试文件和函数，记录覆盖、缺口及最近结果。优先查找已有测试，避免重复建设。
+- [x] **3.2** 缺失场景用 Fake Model、固定工具返回值或跨服务契约夹具补齐。对新发现的缺陷，先记录失败复现再修复。已修复的历史问题可用反例验证断言有效性。
+- [x] **3.3 验收** R01–R14 逐项有通过证据，关键跳过项明确列出并补验。R15 在此阶段定义固定页面和可观察的预期，浏览器执行归入 C，不能提前记为交互通过。
 
-| 编号 | 必须区分或阻止的场景 | 初始检索入口，均待核实 |
+对应 [pytest 清单](../ai-service/tests/vue-regressions.txt) 的行号为 R01–04 各 1–4 行、R05 第 5–7 行、R06–09 各 8–11 行、R10 第 12–15 行、R13 第 16–18 行、R14 第 19 行。在 ai-service 执行 `uv run --frozen pytest '@tests/vue-regressions.txt'`，每行一个完整函数名，清单不支持注释。
+
+| 编号 | 必须区分或阻止的场景 | 相关测试及待执行夹具 |
 |---|---|---|
 | R01–R03 | 01 可见重复读，02 省略后补读，03 持续只读无写入 | `test_vue_visibility.py`、`test_vue_edit_prewrite_handoff.py`、`test_vue_repair_read_stall.py` |
 | R04–R05 | 04 修复误入首次规划，05 阶段切换重置共享预算 | `test_vue_repair_phase.py`、`test_vue_repair_budget_yield.py` |
 | R06–R08 | 06 非法 JSON 执行工具，07 审查字段超长，08 修复计划越界 | `test_tool_contract.py`、Reviewer 适配器测试、`test_vue_repair_workset.py` |
 | R09–R10 | 09 预检失败仍部分写入，10 预算估计和最终发送不一致 | `test_vue_managed_patch.py`、`test_vue_context.py` |
-| R11–R12 | 11 必填属性遗漏，12 事件名称与参数错接，区分硬错误和审查建议 | `VueComponentContractCheckTest.java`、`VueEventCheckTest.java` |
+| R11 | 必填属性遗漏 | VueComponentContractCheckTest.realNodeAndInstalledCompilerRejectThenAcceptHandwrittenComponents |
+| R12 | 事件名称与参数错接，区分硬错误和审查建议 | VueEventCheckTest.parsesStrictFailureAndNonBlockingAdvisories、payloadAdvisoryRemainsSuccessfulAndProjectsOnlyFixedEvidence，另跑 scripts/tests/vue-event-*.test.cjs |
 | R13–R14 | 13 配图意图误判，14 需求整理覆盖原文 | `test_vue_image_policy.py`、generation preparation 相关测试 |
-| R15 | 构建及审查通过但筛选没有改变列表 | 固定页面、输入数据、操作前后应显示的记录 ID |
+| R15 | 构建及审查通过但筛选没有改变列表 | C 阶段待执行。固定订单页初始 A 已付、B 待付、C 已付，点“已付”仅显示 A、C，切回“全部”恢复 A、B、C。只变按钮颜色的反例须失败。 |
 
 ### 4. 建立统一自动化门禁
 
@@ -97,3 +100,4 @@
 | 2026-12-28 / `codex/ai-quality-handoff` / `ca9ccd0` | 交接初始化完成 | 长对话换会话易遗漏进度，建立本页和 AGENTS.md 入口 | 仅文档检查，未运行应用或业务测试 | 1.1 核对工具及扫描范围。四阶段和 A–C 均待实施 |
 | 2026-12-28 / `codex/ai-quality-foundation` / `ba6fa30` | 1.1–1.4 已验收 | Python 3.12.14，uv 0.12.16。首批 5 模块 Pyright 1.1.414 basic 从 49（41 个可选键、4 参数、2 返回、1 调用、1 属性）降至 0。Ruff 0.17.8 E731 从 1 降至 0，4 个格式差异已消除，格式化前后 AST 相同。初始化测试先失败 1 项再通过 7 项。 | `uv lock --check`、README 静态命令及两个 pre-commit 钩子通过。pytest 的 test_vue*、test_subgraphs、test_tool_contract 共 1188 通过、2 跳过。按模块名收集覆盖率曾触发 NumPy 重复导入，改用源目录。 | 下一项 2.1。未安装本机 Git 钩子，未运行真实模型。 |
 | 2026-12-28 / `codex/ai-quality-foundation` / `0f69be5` | 2.1–2.4 已验收 | 四路径见 AI 服务 README。限定下一步、批次工具和新历史结构，提取写后额度原因，保留原判断顺序。 | 同组 pytest 用例改前 1188、改后 1194 通过，均跳过 2 个 PostgreSQL 用例。首次生成、已有修改、普通和托管修复沿用工具序列、终态和预算断言，新增 6 个额度优先级用例。Pyright、Ruff 通过。 | 3.1 逐条对应历史回归。仅覆盖固定输入。 |
+| 2026-12-28 / `codex/ai-quality-foundation` / `70bf71f` | 3.1–3.3 已验收 | 复用 19 个 Python 节点，R15 仅定义夹具。前端现有编译器无法加载，独立锁定 @vue/compiler-sfc 3.5.18 后两项 Java 集成由失败转通过。 | pytest 清单 55 通过，Node 三套 85 通过，Maven 组件、事件及两套工具契约 29 通过无跳过。两项 PostgreSQL 事务回滚用例单独通过。阶段 1 启动的全量覆盖率运行 3826 通过、30 跳过、2 条依赖警告，不含阶段 2 新增用例。 | 4.1 固定入口，真实模型和浏览器未测。 |

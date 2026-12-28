@@ -7,6 +7,7 @@ doc/
 test/
 # 仅公开本轮可复用浏览器探针与测试，其余本地验收脚本继续忽略。
 scripts/*
+!scripts/quality/
 !scripts/lib/
 scripts/lib/*
 !scripts/lib/headless-page.mjs

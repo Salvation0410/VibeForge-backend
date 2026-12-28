@@ -1,0 +1,7 @@
+{
+  "name": "vue-contract-test-fixtures",
+  "private": true,
+  "devDependencies": {
+    "@vue/compiler-sfc": "3.5.18"
+  }
+}
