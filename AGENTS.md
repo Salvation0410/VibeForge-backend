@@ -326,6 +326,8 @@ Spring 对外接口使用统一响应：
 
 ## 测试策略
 
+- AI 质量治理的统一检查命令为仓库根目录 `python scripts/quality/check.py`。Python 历史故障优先增加最小失败输入和可重复断言，补入 `ai-service/tests/vue-regressions.txt` 并同步交接索引。该清单仅放 pytest 节点名，不写注释。发生关键跳过时排查依赖，不用放宽检查替代验证。独立前端改动仍在其仓库按对应命令验证。
+
 Java 改动：
 
 ```powershell
