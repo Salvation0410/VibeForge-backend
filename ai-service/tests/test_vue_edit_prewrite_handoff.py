@@ -225,8 +225,14 @@ async def test_old_progress_without_new_fields_reserves_and_cancellation_precede
         await nodes["continue_loop"](state)
 
 
-@pytest.mark.parametrize("can_edit", [False, True])
-async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings, caplog, can_edit):
+@pytest.mark.parametrize(("prompt", "target", "reads"), [
+    ("检查两个文件", None, 6),
+    ("只修改卡片标题", "src/Card.vue", 4),
+    ("只修改卡片标题（src/Card.vue）", "src/Card.vue", 4),
+    ("只修改首页标题", "src/App.vue", 5),
+    ("只修改首页标题（src/App.vue）", "src/App.vue", 5),
+])
+async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings, caplog, prompt, target, reads):
     class LargeReadGateway(BuildGateway):
         async def invoke(self, name, arguments, **kwargs):
             result = await super().invoke(name, arguments, **kwargs)
@@ -242,11 +248,11 @@ async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings,
             self.calls.append((visible, context.get("modifyReadFeedback")))
             if context["vueGeneration"]["writtenFiles"]:
                 return ModelTurn("交验")
-            # 固定响应只验证当前完整文件可独立修改时的工具路径，不预测真实模型选择。
-            if can_edit and context.get("modifyReadFeedback"):
-                assert set(visible) == {"src/Card.vue"}
-                return ModelTurn("改卡片", tool_calls=[ToolCall("file_modify", {
-                    "relativeFilePath": "src/Card.vue", "oldContent": "src/Card.vue", "newContent": "卡片",
+            # 目标由夹具指定。提醒时只有卡片可见，若要改首页必须先补读，不能猜写。
+            assert context["prompt"] == prompt
+            if target in visible and context.get("modifyReadFeedback"):
+                return ModelTurn("修改标题", tool_calls=[ToolCall("file_modify", {
+                    "relativeFilePath": target, "oldContent": target, "newContent": "新标题",
                 })])
             path = "src/Card.vue" if "src/App.vue" in visible else "src/App.vue"
             return ModelTurn("读取另一文件", vue_visible_files=visible, tool_calls=[
@@ -258,16 +264,21 @@ async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings,
     graph = build_vue_tool_subgraph(make_workflow(cfg, model, MemoryCheckpoint(), gateway),
                                    EventEmitter("subgraph-test"), "42:subgraph-test", {})
     with caplog.at_level(logging.INFO):
-        result = await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}}},
+        result = await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}, "prompt": prompt}},
                                     {"recursion_limit": vue_recursion_limit(cfg)})
     assert all(feedback is None for _, feedback in model.calls[:4])
     assert model.calls[4][1] == MODIFY_READ_FEEDBACK
     assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_WARNING") == 1
     assert "modifyReadFeedback" not in result["context"] and "vue_loop" not in result
-    if can_edit:
-        assert result["tool_call_count"] == 5
-        assert [c["name"] for c in gateway.calls] == ["file_read"] * 4 + ["file_modify"]
-        assert gateway.calls[-1]["arguments"]["relativeFilePath"] == "src/Card.vue"
+    assert set(model.calls[4][0]) == {"src/Card.vue"}
+    assert [c["arguments"]["relativeFilePath"] for c in gateway.calls[:reads]] == (
+        ["src/App.vue", "src/Card.vue"] * 3
+    )[:reads]
+    if target:
+        assert set(model.calls[reads][0]) == {target}
+        assert result["tool_call_count"] == reads + 1
+        assert [c["name"] for c in gateway.calls] == ["file_read"] * reads + ["file_modify"]
+        assert gateway.calls[-1]["arguments"]["relativeFilePath"] == target
         assert "reason=MODIFY_PREWRITE_OMITTED_LIMIT" not in caplog.text
         assert model.calls[-1][1] is None
         return
