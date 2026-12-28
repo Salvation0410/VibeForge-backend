@@ -159,6 +159,16 @@ VUE_PROJECT_SYSTEM_PROMPT = """你是一位资深 Vue 3 前端架构师，负责
 VUE_PROJECT_SYSTEM_PROMPT += "\n\n" + VUE_RENDERED_CONSISTENCY
 
 
+def vue_edit_retry_prompt(limit: int) -> str:
+    """同路径的多次替换也占用独立工具额度，不能把文件数当成操作数。"""
+    return (
+        f"当前是已有项目修改。本轮 toolCalls 数组最多 {limit} 项，同一文件多次调用也要逐项计数。"
+        "只输出一个 JSON 对象，剩余操作留到下一轮，不返回 filePlan。单处改动用 file_modify，"
+        "一项只含一对 oldContent 和 newContent。若同一小文件有多处联动修改，且当前完整源码可见、"
+        "能原样保留其他内容，优先用一次 file_write 写回完整文件；否则分轮精确替换，禁止根据省略或失效的读取重写文件。"
+    )
+
+
 def generation_system_prompt(branch: str) -> str:
     """返回指定生成分支的系统提示词。"""
 

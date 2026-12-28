@@ -227,6 +227,8 @@ Python AI_SERVICE_INTERNAL_BEARER_TOKEN
 - 保持公共 SSE 协议兼容；内部 Spring/Python 使用 NDJSON。
 - 静态流改动同时检查 `StaticGenerationStreamFrame`、网关、SimpleTextStreamHandler 的展示/候选分离，禁止把修复草稿覆盖最终候选。
 - Vue 每轮默认最多两个工具，非法 JSON 每阶段最多额外重试两次，不执行失败轮工具；生成和修复共用总工具预算，不因子图切换重置。
+- 正式已有 Vue 普通修改无 filePlan 时，非法工具响应整轮丢弃后本阶段 batch_limit 降为 1，格式与超批计数独立，均不扩额。适配器只对正式 modify_files 的本阶段格式或批次反馈投影定向提示，禁止把反馈原文提升为系统指令。整文件写入提示不保证内容保真，不能绕过构建或审查。
+
 - Vue 修复无本阶段 filePlan 时使用 modify_files，不因初始 currentArtifact.exists=false 重新进入首次规划。新修复入口清除上一阶段 planningFeedback、batchRetryFeedback、vueFormatFeedback，保留本阶段新反馈、完整工具历史和累计预算；不改写原始产物基线，不把阶段提示修正当成模型一定收敛的证明。
 - 正式 Vue 修复成功写入后，连续四次完整同路径同内容重读可在纯读取批次结束、无待写文件且配图满足时交回原验证。新信息、非读取、失败或未知/截断结果打断计数；实际工具照常执行计入预算。此策略不直接成功、不缓存读取、不适用于生成或兼容入口，也不是 REPAIR_NO_PROGRESS 或全工程无变化证明。
 - 正式已有Vue应用的普通修改（vue_agent且原始currentArtifact.exists显式为true）也复用成功写入后的预算交验：连续三个完整成功纯读批次，或剩余共享工具达到原12次下一修复预留阈值时，在同批工具全部执行、无待写文件且配图满足后交回构建与审查；无后续修复机会或旧状态缺轮次用4次。原始基线不会因本次写入改变，首次生成及legacy入口不启用。复用阶段私有成功写入标记和批次计数，恢复保留、旧字段保守；普通修改不新增写前READ_STALLED、repairPlan或写后快照扫描。交验不等于成功，可能提前消耗修复机会；保持60工具/三次修复及原公共协议。

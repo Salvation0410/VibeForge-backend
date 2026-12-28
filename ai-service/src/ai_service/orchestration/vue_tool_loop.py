@@ -336,6 +336,9 @@ def create_vue_loop_nodes(
             if retries >= 2:
                 raise ValueError("VUE_MODEL_INVALID_OUTPUT: Vue 工具响应格式错误，请重新生成")
             loop.update(format_retries=retries + 1, next_step="model_turn", turn={})
+            # 既有工程多处替换易在工具对象边界拼错 JSON。缩小本阶段后续批次，不占用超批重试次数。
+            if loop.get("modify_batch_context_enabled", False) and not loop["file_plan"]:
+                loop["batch_limit"] = 1
             context["vueFormatFeedback"] = (
                 "上一轮格式错误，未执行任何工具。只返回一个完整 JSON 对象，禁止在 JSON 前后添加说明或输出多段 JSON。"
                 + (

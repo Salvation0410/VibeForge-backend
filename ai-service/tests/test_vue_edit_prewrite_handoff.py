@@ -521,3 +521,30 @@ async def test_postwrite_omitted_second_target_remains_editable(settings, same_b
     assert files == {first: "我的书架" + padding, second: "本周阅读" + padding}
     assert result["tool_call_count"] == 5
     assert len(model.calls) == (4 if same_batch else 5)
+
+
+@pytest.mark.parametrize("legacy,exists,expected", [(False, True, 1), (True, True, 2), (False, False, 2)])
+async def test_invalid_edit_json_retries_one_tool_without_executing_discarded_batch(
+    settings, legacy, exists, expected,
+):
+    class InvalidEdit(FakeModel):
+        async def generate(self, branch, context):
+            self.calls.append(("generate", deepcopy(context)))
+            if len(self.calls) == 1:
+                return ModelTurn("丢弃", vue_output_invalid=True, tool_calls=[
+                    ToolCall("file_read", {"relativeFilePath": "src/Discard.vue"}),
+                ])
+            if len(self.calls) == 2:
+                return ModelTurn("读取", tool_calls=[
+                    ToolCall("file_read", {"relativeFilePath": "src/App.vue"}),
+                ])
+            return ModelTurn("交验")
+
+    model = InvalidEdit()
+    result, gateway = await run_edit(settings, model, legacy=legacy, exists=exists)
+    turns = [ctx["vueGeneration"] for _, ctx in model.calls]
+    assert [turn["maxToolCallsPerTurn"] for turn in turns] == [2, expected, expected]
+    assert [turn["retryCount"] for turn in turns] == [0, 0, 0]
+    assert [turn["remainingToolCalls"] for turn in turns] == [settings.vue_max_tool_calls - n for n in (0, 0, 1)]
+    assert [call["arguments"]["relativeFilePath"] for call in gateway.calls] == ["src/App.vue"]
+    assert result["tool_call_count"] == 1

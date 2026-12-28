@@ -728,3 +728,46 @@ async def test_managed_patch_preserves_fixed_output_rejection(response, reason):
     assert turn.vue_output_invalid
     assert turn.repair_patch_output_reason == reason
     assert turn.repair_patch is None and not turn.content and not turn.tool_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,limit", [("vueFormatFeedback", 2), ("batchRetryFeedback", 1)])
+async def test_existing_vue_edit_retry_counts_operations_without_replanning(key, limit):
+    model = model_with_response('{"content":"继续","toolCalls":[]}')
+    context = {
+        "_modifyLatestBatchSize": 1, "currentArtifact": {"exists": True}, "prompt": "保留原有功能",
+        "vueGeneration": {"phase": "modify_files", "maxToolCallsPerTurn": limit},
+        key: "旧反馈：拆分组件并更新 filePlan",
+    }
+    await model.generate("VUE_PROJECT", context)
+    system, human = model._client.messages
+    assert f"toolCalls 数组最多 {limit} 项" in system.content
+    assert "同一文件多次调用也要逐项计数" in system.content
+    assert "禁止根据省略或失效的读取重写文件" in system.content
+    assert "旧反馈" not in system.content + human.content
+    assert "未执行" in json.loads(human.content)[key]
+    assert "_modifyLatestBatchSize" not in human.content
+    assert context[key].startswith("旧反馈")
+
+
+@pytest.mark.asyncio
+async def test_vue_edit_retry_guidance_stays_out_of_normal_initial_legacy_and_repair_calls():
+    model = model_with_response('{"content":"继续","toolCalls":[]}')
+    gen = {"phase": "modify_files", "maxToolCallsPerTurn": 2}
+    context = {"currentArtifact": {"exists": True}, "_modifyLatestBatchSize": 1, "vueGeneration": gen,
+               "vueFormatFeedback": "原纠偏"}
+    for source in [
+        {k: v for k, v in context.items() if k != "_modifyLatestBatchSize"},
+        {k: v for k, v in context.items() if k != "vueFormatFeedback"},
+        {**context, "currentArtifact": {"exists": False}},
+        {**context, "vueGeneration": {**gen, "phase": "write_files"}},
+        {**context, "vueGeneration": {**gen, "maxToolCallsPerTurn": True}},
+        {**context, "vueGeneration": {**gen, "maxToolCallsPerTurn": "非可信值"}},
+    ]:
+        await model.generate("VUE_PROJECT", source)
+        system, human = model._client.messages
+        assert "同一文件多次调用也要逐项计数" not in system.content
+        assert "非可信值" not in system.content
+        assert json.loads(human.content).get("vueFormatFeedback") == source.get("vueFormatFeedback")
+    await model.repair("当前快照", context)
+    assert "同一文件多次调用也要逐项计数" not in model._client.messages[0].content
