@@ -8,6 +8,7 @@ import pytest
 from ai_service.models.base import ModelTurn, ToolCall
 from ai_service.models.vue_context import project_vue_context, visible_file_fingerprints
 from ai_service.orchestration.events import EventEmitter
+from ai_service.orchestration.vue_edit_prewrite import MODIFY_READ_FEEDBACK
 from ai_service.orchestration.subgraphs.vue import build_vue_tool_subgraph, vue_recursion_limit
 from ai_service.orchestration.vue_tool_loop import create_vue_loop_nodes
 from conftest import FakeModel, MemoryCheckpoint
@@ -54,7 +55,7 @@ async def test_visible_repeats_warn_then_write_or_handoff(settings, correct, exp
     assert result["tool_call_count"] == expected
     assert caplog.text.count("reason=MODIFY_PREWRITE_READ_WARNING") == 1
     assert ("reason=MODIFY_PREWRITE_READ_LIMIT" in caplog.text) is (not correct)
-    assert any(c.get("modifyReadFeedback") for _, c in model.calls)
+    assert {c["modifyReadFeedback"] for _, c in model.calls if "modifyReadFeedback" in c} == {MODIFY_READ_FEEDBACK}
     assert "modifyReadFeedback" not in result["context"]
     assert "vue_loop" not in result
     assert not any(c["name"] in {"project_build", "vue_source_snapshot"} for c in gateway.calls)
@@ -224,7 +225,8 @@ async def test_old_progress_without_new_fields_reserves_and_cancellation_precede
         await nodes["continue_loop"](state)
 
 
-async def test_alternating_budget_omissions_warn_then_handoff_without_writes(settings, caplog):
+@pytest.mark.parametrize("can_edit", [False, True])
+async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings, caplog, can_edit):
     class LargeReadGateway(BuildGateway):
         async def invoke(self, name, arguments, **kwargs):
             result = await super().invoke(name, arguments, **kwargs)
@@ -238,6 +240,14 @@ async def test_alternating_budget_omissions_warn_then_handoff_without_writes(set
             assert "_modifyLatestBatchSize" not in projected
             visible = visible_file_fingerprints(projected)
             self.calls.append((visible, context.get("modifyReadFeedback")))
+            if context["vueGeneration"]["writtenFiles"]:
+                return ModelTurn("交验")
+            # 固定响应只验证当前完整文件可独立修改时的工具路径，不预测真实模型选择。
+            if can_edit and context.get("modifyReadFeedback"):
+                assert set(visible) == {"src/Card.vue"}
+                return ModelTurn("改卡片", tool_calls=[ToolCall("file_modify", {
+                    "relativeFilePath": "src/Card.vue", "oldContent": "src/Card.vue", "newContent": "卡片",
+                })])
             path = "src/Card.vue" if "src/App.vue" in visible else "src/App.vue"
             return ModelTurn("读取另一文件", vue_visible_files=visible, tool_calls=[
                 ToolCall("file_read", {"relativeFilePath": path}),
@@ -250,13 +260,23 @@ async def test_alternating_budget_omissions_warn_then_handoff_without_writes(set
     with caplog.at_level(logging.INFO):
         result = await graph.ainvoke({**initial(), "context": {"currentArtifact": {"exists": True}}},
                                     {"recursion_limit": vue_recursion_limit(cfg)})
+    assert all(feedback is None for _, feedback in model.calls[:4])
+    assert model.calls[4][1] == MODIFY_READ_FEEDBACK
+    assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_WARNING") == 1
+    assert "modifyReadFeedback" not in result["context"] and "vue_loop" not in result
+    if can_edit:
+        assert result["tool_call_count"] == 5
+        assert [c["name"] for c in gateway.calls] == ["file_read"] * 4 + ["file_modify"]
+        assert gateway.calls[-1]["arguments"]["relativeFilePath"] == "src/Card.vue"
+        assert "reason=MODIFY_PREWRITE_OMITTED_LIMIT" not in caplog.text
+        assert model.calls[-1][1] is None
+        return
     assert result["tool_call_count"] == 6  # 两次新读取，两次补读触发警告，再两次交验。
     assert [c["name"] for c in gateway.calls] == ["file_read"] * 6
     assert len(result["context"]["toolResults"]) == 6
     assert "modifyReadFeedback" not in result["context"]
     assert [len(visible) for visible, _ in model.calls] == [0, 1, 1, 1, 1, 1]
     assert sum(bool(feedback) for _, feedback in model.calls) == 2
-    assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_WARNING") == 1
     assert caplog.text.count("reason=MODIFY_PREWRITE_OMITTED_LIMIT") == 1
     assert "reason=MODIFY_PREWRITE_RESERVE" not in caplog.text
 
