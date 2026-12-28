@@ -4,3 +4,6 @@
 __pycache__/
 *.py[cod]
 .langgraph_api/
+.coverage
+.coverage.*
+.ruff_cache/

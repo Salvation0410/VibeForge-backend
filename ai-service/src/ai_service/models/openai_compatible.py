@@ -50,6 +50,7 @@ from ai_service.prompts import (
     customer_service_user_prompt,
 )
 
+from ai_service.prompts.generation import vue_edit_retry_prompt
 from ai_service.prompts.review import ordinary_vue_repair_system_prompt
 
 
@@ -263,6 +264,22 @@ class OpenAICompatibleModel:
         generation_instructions = generation_system_prompt(branch) + frontend_instructions(context)
         if branch == "VUE_PROJECT":
             generation_instructions = f"{generation_instructions}\n\n{vue_tool_prompt()}"
+            generation = context.get("vueGeneration") or {}
+            limit = generation.get("maxToolCallsPerTurn")
+            if (
+                "_modifyLatestBatchSize" in context
+                and (context.get("currentArtifact") or {}).get("exists") is True
+                and generation.get("phase") == "modify_files"
+                and type(limit) is int and limit in (1, 2)
+                and (context.get("vueFormatFeedback") or context.get("batchRetryFeedback"))
+            ):
+                # 只替换模型投影中与已有工程冲突的首次规划反馈，不改检查点，也不提升反馈正文为指令。
+                generation_instructions += "\n" + vue_edit_retry_prompt(limit)
+                context = dict(context)
+                if context.get("vueFormatFeedback"):
+                    context["vueFormatFeedback"] = "此前格式错误的响应未执行任何工具。"
+                if context.get("batchRetryFeedback"):
+                    context["batchRetryFeedback"] = "此前超限或截断的批次未执行任何工具。"
         visibility = {}
         messages = self._vue_messages(generation_instructions, context, generation=True, visibility=visibility) if branch == "VUE_PROJECT" else [
             SystemMessage(content=generation_instructions),

@@ -1,0 +1,35 @@
+name: AI quality
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    # 与本地 Vue 编译器测试所用的 Windows 目录联接保持一致。
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: python -m pip install uv==0.12.16
+      - name: Python static checks and offline regressions
+        env:
+          # 与仓库现有 uv.lock 中的默认源一致。
+          UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
+        run: python scripts/quality/check.py python
+      - name: Java and Node contracts
+        run: python scripts/quality/check.py contracts

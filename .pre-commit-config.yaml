@@ -1,0 +1,16 @@
+repos:
+  - repo: local
+    hooks:
+      # 只读检查首批模块，提交时不重写用户暂存的文件。
+      - id: vue-workflow-lint
+        name: Vue 工作流 Ruff 检查
+        language: system
+        entry: uv run --directory ai-service --frozen ruff check
+        files: ^ai-service/(src/.*\.py|pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: vue-workflow-format
+        name: Vue 工作流格式检查
+        language: system
+        entry: uv run --directory ai-service --frozen ruff format --check --output-format concise
+        files: ^ai-service/(src/.*\.py|pyproject\.toml|uv\.lock)$
+        pass_filenames: false

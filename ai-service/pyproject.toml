@@ -28,8 +28,12 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  "pre-commit>=4.7.0",
+  "pyright>=1.1.414",
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.25,<1",
+  "pytest-cov>=7.1.0",
+  "ruff>=0.17.8",
 ]
 
 [tool.uv.sources]
@@ -51,3 +55,31 @@ packages = ["src/ai_service"]
 addopts = "-q"
 asyncio_mode = "auto"
 pythonpath = ["src"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src"]
+include = [
+  "src/ai_service/orchestration/vue_tool_loop.py",
+  "src/ai_service/orchestration/subgraphs/vue.py",
+  "src/ai_service/orchestration/subgraphs/schemas.py",
+  "src/ai_service/orchestration/vue_read_stall.py",
+  "src/ai_service/models/vue_context.py",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+include = [
+  "src/ai_service/orchestration/vue_tool_loop.py",
+  "src/ai_service/orchestration/subgraphs/vue.py",
+  "src/ai_service/orchestration/subgraphs/schemas.py",
+  "src/ai_service/orchestration/vue_read_stall.py",
+  "src/ai_service/models/vue_context.py",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "ASYNC"]

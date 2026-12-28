@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import PurePosixPath
+from typing import overload
 import re
 import posixpath
 
@@ -19,7 +20,15 @@ def dependency_path(path):
             and PurePosixPath(path).suffix in {".vue", ".js", ".mjs", ".ts"})
 
 
-def dependency_identity(path):
+@overload
+def dependency_identity(path: str) -> str: ...
+
+
+@overload
+def dependency_identity(path: object) -> str | None: ...
+
+
+def dependency_identity(path: object) -> str | None:
     """仅供保守失效比较，不授予别名读取权限；大小写折叠可能多失效但不保留旧证据。"""
     if not isinstance(path, str):
         return None
