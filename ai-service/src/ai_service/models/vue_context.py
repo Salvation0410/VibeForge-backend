@@ -316,5 +316,14 @@ def project_vue_context(
                 if _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
                     del result["staticHeadingHint"]
                     projected["toolContextPolicy"] = original
+                elif context.get("modifyReadFeedback"):
+                    # 已发生交替补读时区分引用与写入，仍需目标全文，不能用摘要猜写。
+                    policy = projected["toolContextPolicy"]
+                    projected["toolContextPolicy"] += (
+                        "若省略文件仅作文字来源，staticHeadingHint 已给出原文，禁止为核对该标题再读它。"
+                        "若省略文件本身需要修改，先读取它的全文。"
+                    )
+                    if not fits(projected):
+                        projected["toolContextPolicy"] = policy
             break
     return projected

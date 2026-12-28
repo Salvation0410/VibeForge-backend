@@ -338,6 +338,62 @@ def test_omitted_heading_hint_is_optional_and_never_counts_as_visible():
         assert "staticHeadingHint" not in str(project_vue_context(source, fits=fits))
 
 
+def test_warned_heading_edit_distinguishes_reference_from_write_target():
+    from test_vue_context import record
+
+    padding = "中" * 5000
+    card = record(1, "<template><h2>商品详情</h2></template>" + padding, "src/Card.vue")
+    app = record(2, padding, "src/App.vue")
+    context = {"prompt": "首页标题沿用卡片标题", "toolResults": [card, app],
+               "_modifyLatestBatchSize": 1, "modifyReadFeedback": MODIFY_READ_FEEDBACK}
+    original = deepcopy(context)
+    projected = project_vue_context(context, fits=lambda _: True)
+    assert "仅作文字来源" in projected["toolContextPolicy"]
+    assert projected["toolResults"][0]["result"]["staticHeadingHint"] == "商品详情"
+    assert projected["toolResults"][-1] == app
+    assert set(visible_file_fingerprints(projected)) == {"src/App.vue"}
+    assert context == original
+
+    # 纠偏说明放不下时仍可使用原线索，不能牺牲完整读取。
+    normal = project_vue_context({**context, "modifyReadFeedback": None}, fits=lambda _: True)
+    fallback = project_vue_context(context, fits=lambda p: "仅作文字来源" not in p["toolContextPolicy"])
+    assert fallback["toolContextPolicy"] == normal["toolContextPolicy"]
+    assert fallback["toolResults"] == projected["toolResults"]
+    assert "仅作文字来源" not in project_vue_context(
+        {**context, "toolResults": [app]}, fits=lambda _: True
+    )["toolContextPolicy"]
+
+
+@pytest.mark.parametrize("count", [4, 5])
+def test_alternating_heading_evidence_in_final_messages(settings, count):
+    import json
+
+    from ai_service.models.openai_compatible import OpenAICompatibleModel
+    from test_vue_context import record
+
+    # 四次预读后卡片可见，再补读首页时两者对换，摘要始终不能算作可写全文。
+    paths = ["src/App.vue", "src/Card.vue"]
+    titles = ["首页", "商品详情"]
+    padding = "<!--" + "x" * 9000 + '"' * 1500 + "-->"
+    history = [
+        record(i, f"<template><h2>{titles[i % 2]}</h2></template>" + padding, paths[i % 2])
+        for i in range(count)
+    ]
+    context = {"prompt": "只把首页标题文字改为与卡片当前标题完全相同的静态文字，保留其他内容。",
+               "_modifyLatestBatchSize": 1, "modifyReadFeedback": MODIFY_READ_FEEDBACK, "toolResults": history}
+    visible = {}
+    model = OpenAICompatibleModel(settings.model_copy(update={"model_api_key": "offline"}))
+    messages = model._vue_messages("修改", context, generation=True, visibility=visible)
+    payload = json.loads(messages[-1].content)
+    assert "仅作文字来源" in payload["toolContextPolicy"]
+    summary, full = payload["toolResults"]
+    assert summary["arguments"]["relativeFilePath"] == paths[count % 2]
+    assert summary["result"]["staticHeadingHint"] == titles[count % 2]
+    assert full == history[-1]
+    assert set(visible) == {paths[(count - 1) % 2]}
+    assert "staticHeadingHint" not in str(context)
+
+
 @pytest.mark.parametrize("template", [
     """<template><span title='<h1>伪标题</h1>'></span></template>""",
     '<template><div v-if="show"><h2>可选</h2></div></template>',
