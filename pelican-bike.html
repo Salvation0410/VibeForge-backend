@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鹈鹕的海岸骑行</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: clamp(16px, 4vw, 64px);
+      color: #173d38;
+      background: #f4ebd9;
+      font-family: "Atkinson Hyperlegible Next", "Microsoft YaHei", sans-serif;
+    }
+    main { width: min(100%, 1200px); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    h1 { margin: 0; font: 700 clamp(1.2rem, 4vw, 2.65rem)/1.2 "Instrument Serif", "Songti SC", SimSun, serif; }
+    button {
+      flex: none;
+      min-height: 44px;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      padding: .5em 1em;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { background: #e8ddc6; }
+    button:focus-visible { outline: 3px solid #af4c32; outline-offset: 4px; }
+    svg { display: block; width: 100%; height: auto; border: 1px solid #35645b; border-radius: 16px; }
+    .motion { animation-play-state: running; }
+    .paused .motion { animation-play-state: paused; }
+    .clouds { animation: breeze 24s ease-in-out infinite alternate; }
+    .waves { animation: breeze 4s ease-in-out infinite alternate; }
+    .road-marks { animation: road 1.05s linear infinite; }
+    .rider { animation: sway 1.2s ease-in-out infinite alternate; }
+    .blink { transform-origin: 532px 139px; animation: blink 5.1s infinite; }
+    @keyframes breeze { to { transform: translateX(-25px); } }
+    @keyframes road { to { transform: translateX(-220px); } }
+    @keyframes sway { to { transform: translateY(3px); } }
+    @keyframes blink { 91%, 97%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.1); } }
+    @media (max-width: 540px) {
+      svg { aspect-ratio: 4 / 3; object-fit: cover; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>鹈鹕的海岸骑行</h1>
+      <button type="button" id="playback">暂停动画</button>
+    </header>
+    <svg viewBox="0 0 1120 560" role="img" aria-labelledby="scene-title scene-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="scene-title">骑单车的鹈鹕</title>
+      <desc id="scene-desc">一只白鹈鹕蹬着红色自行车，沿着青绿海岸和灯塔前的公路骑行。</desc>
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1">
+          <stop stop-color="#a8cfc1"/>
+          <stop offset="1" stop-color="#f2e4bb"/>
+        </linearGradient>
+        <linearGradient id="water" x2="0" y2="1">
+          <stop stop-color="#79a997"/>
+          <stop offset="1" stop-color="#3a7f72"/>
+        </linearGradient>
+        <linearGradient id="plumage" x2="0" y2="1">
+          <stop stop-color="#fff9e9"/>
+          <stop offset="1" stop-color="#ded9be"/>
+        </linearGradient>
+        <linearGradient id="pouch" x2="0" y2="1">
+          <stop stop-color="#f4b35e"/>
+          <stop offset="1" stop-color="#df8054"/>
+        </linearGradient>
+        <pattern id="lane" width="220" height="8" patternUnits="userSpaceOnUse">
+          <path d="M16 4h120" stroke="#f1d7a2" stroke-width="3" stroke-linecap="round"/>
+        </pattern>
+        <g id="tire">
+          <circle r="79" fill="none" stroke="#233a36" stroke-width="11"/>
+          <circle r="77" fill="none" stroke="#d7bf8a" stroke-width="2"/>
+        </g>
+        <g id="spokes" stroke="#e1d8ad" stroke-width="1.5">
+          <path d="M0-73V73M-73 0H73M-52-52l104 104m0-104L-52 52"/>
+          <path d="M-28-67l56 134m39-95L-67 28m0-56L67 28M28-67l-56 134" opacity=".6"/>
+          <path d="M-7-71h14" stroke="#a84a35" stroke-width="3" stroke-linecap="round"/>
+          <circle r="7" fill="#294942" stroke="#eee0b7" stroke-width="2"/>
+        </g>
+      </defs>
+
+      <!-- 远景和近景采用不同的移动幅度，突出单车前进的方向。 -->
+      <path fill="url(#sky)" d="M0 0h1120v560H0z"/>
+      <circle cx="231" cy="132" r="67" fill="#f8d58b"/>
+      <g class="clouds motion" fill="#fff4d7" opacity=".75">
+        <path d="M42 161h222c-14-13-34-18-57-17-12-18-49-22-72 0-26-9-63-4-93 17ZM737 108h238c-33-12-57-14-79-10-15-16-40-18-63-4-33-3-67 3-96 14Z"/>
+        <path d="M82 190h115m567-56h124" fill="none" stroke="#fff4d7" stroke-width="3" stroke-linecap="round"/>
+      </g>
+      <path fill="#7f9c87" d="M0 261c65-17 116-52 155-53 34 0 66 22 124 36 42 10 74 10 126 21H0Zm678 4c103-23 151-66 196-59 50 6 64 25 107 22 45-3 76-36 139-39v100H678Z"/>
+      <path fill="url(#water)" d="M0 267c205-12 367 12 568 2 230-10 356-22 552-11v164H0Z"/>
+      <g class="waves motion" fill="none" stroke="#f8ebc8" stroke-width="2.4" stroke-linecap="round" opacity=".63">
+        <path d="M45 297h112m18 0h49m310 0h63m167 5h122m40 0h68M107 335h86m-48 10h120m521 3h119m30 0h109m-86 12h100M33 377h136m91 2h64m337 6h64"/>
+      </g>
+      <g fill="none" stroke="#355950" stroke-width="2.5" stroke-linecap="round">
+        <path d="M722 148q11-9 22 1 10-11 22-6m24 25q8-6 15 1 9-7 16-4m-697 75q9-7 18 2 9-8 18-3"/>
+      </g>
+      <!-- 灯塔脚下的岬角压在海面前，为场景标出远近。 -->
+      <path fill="#4b7865" d="M856 320c28-16 64-15 92-34 40-29 111-27 172-38v100c-71 4-140-6-189-15Z"/>
+      <path fill="#64846a" d="M920 314c50-5 73-37 125-37 18 0 43-5 75-12v21c-70 13-111 39-200 28Z"/>
+      <g transform="translate(987 174)">
+        <path fill="#fbe9c8" d="M-13 113  -6 24H10l9 89Z"/>
+        <path fill="#bd5844" d="m-9 60 23 1 2 18-27-2Zm-2-37h28v7h-28Z"/>
+        <path fill="#274f48" d="M-6 9h17v14H-6zM0 97h8v17H0z"/>
+        <path fill="#db9f59" d="M1 11h5v10H1z"/>
+        <path fill="#a84a35" d="M-13 9 2-3 18 9Z"/>
+      </g>
+      <path fill="#e1bd82" d="M0 411c240-15 422-10 589-5 195 6 353-24 531-4v158H0Z"/>
+      <path fill="#537066" d="M0 437c213-9 345-6 565-5 234 2 382-12 555-3v131H0Z"/>
+      <path d="M0 440c213-9 345-6 565-5 234 2 382-12 555-3" fill="none" stroke="#f6deb0" stroke-width="3"/>
+      <path class="road-marks motion" fill="url(#lane)" d="M0 527h1340v8H0z"/>
+      <path fill="#3c5b53" d="M0 550h1120v10H0z"/>
+
+      <g transform="translate(55 0)" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="492" cy="499" rx="239" ry="12" fill="#273e36" opacity=".42"/>
+        <g transform="translate(340 411)">
+          <use href="#tire"/>
+          <use href="#spokes" id="rear-spokes"/>
+        </g>
+        <g transform="translate(646 411)">
+          <use href="#tire"/>
+          <use href="#spokes" id="front-spokes"/>
+        </g>
+        <path id="far-leg" d="M425 251Q475 306 450 400" fill="none" stroke="#95522f" stroke-width="12"/>
+        <path id="far-foot" d="M-9-4Q7-7 22 0L20 5H-11Z" fill="#ba713e" transform="translate(450 400)"/>
+
+        <!-- 车架、脚踏与腿分层绘制，远侧腿位于车架后方。 -->
+        <g fill="none" stroke="#304644">
+          <path d="M340 411 475 399 418 285 340 411 475 399 589 311 432 312m158-12 56 111" stroke-width="14"/>
+          <path d="m427 303-11-29m184 44-16-36 7-13 22-2" stroke-width="8"/>
+        </g>
+        <path d="M340 411 475 399 426 303 340 411 475 399 589 311 431 314m159-15 56 112" fill="none" stroke="#c75c44" stroke-width="9"/>
+        <path d="m440 318 133-3m-93 77 97-75" fill="none" stroke="#f4976a" stroke-width="2.5"/>
+        <path d="M405 276q21 1 43-3" fill="none" stroke="#344640" stroke-width="12"/>
+        <path d="M603 267h19" fill="none" stroke="#263d38" stroke-width="8"/>
+        <path d="M341 405 475 387m-134 31 134-7" fill="none" stroke="#354d45" stroke-width="2"/>
+        <circle cx="475" cy="399" r="13" fill="#e6bc77" stroke="#344b42" stroke-width="4"/>
+        <path id="crank" d="M449 399h52" fill="none" stroke="#394a43" stroke-width="5"/>
+        <path id="near-leg" d="M434 261Q503 316 501 399" fill="none" stroke="#78492f" stroke-width="14"/>
+        <path id="near-leg-light" d="M434 261Q503 316 501 399" fill="none" stroke="#e39a5c" stroke-width="9"/>
+        <g id="near-foot" transform="translate(501 399)">
+          <path d="M-9-4Q3-8 15-4l12 5q2 1-1 4H-11Z" fill="#edaa68" stroke="#78492f" stroke-width="2"/>
+          <path d="M-12 7h37" stroke="#344a40" stroke-width="4"/>
+        </g>
+
+        <g class="rider motion">
+          <!-- 大喙和下颌喉囊是鹈鹕的主要识别特征。 -->
+          <path d="M390 232q-41-3-55-30 35 6 60 4" fill="#344e45" stroke="#294941" stroke-width="3"/>
+          <path d="M366 221c29 7 55 0 78-17 28-20 35-42 45-65 11-27 38-36 61-24 17 9 24 25 18 41-6 15-28 24-37 40-11 19-5 32-19 53-19 29-69 41-108 26-24-9-38-29-38-54Z" fill="url(#plumage)" stroke="#345249" stroke-width="3.5"/>
+          <path d="M497 188c-11 32-19 53-42 69m-49 13c23 10 57 8 78-5" fill="none" stroke="#b5bb9f" stroke-width="3"/>
+          <path d="M547 150c32 5 72 13 114 15l34 2c-6 12-33 16-54 19-42 7-85 22-96-3-5-11-5-23 2-33Z" fill="url(#pouch)" stroke="#8b5436" stroke-width="3"/>
+          <path d="M549 146c39-3 91 8 146 17q7 2 0 6c-56 5-102-9-150-10Z" fill="#f6bd68" stroke="#8b5436" stroke-width="3"/>
+          <path d="M565 173c18 8 40 7 63 4" fill="none" stroke="#f7d292" stroke-width="2.5"/>
+          <path d="M554 149q9-3 15 2" fill="none" stroke="#a06840" stroke-width="2"/>
+          <path d="M489 134q8-31 39-30-11-7-25 0 2-7 12-11-22 2-34 26" fill="#fff7e3" stroke="#345249" stroke-width="3"/>
+          <g class="blink motion">
+            <circle cx="532" cy="139" r="8" fill="#203d36"/>
+            <circle cx="534" cy="136" r="2.5" fill="#fff8e4"/>
+          </g>
+          <path d="M456 217c26-8 52-3 79 11l62 31c8-1 16 1 19 6-17 13-45 8-69 0-26-8-48-4-71-4-24 1-46-9-49-22-2-8 10-17 29-22Z" fill="#f9f1d9" stroke="#345249" stroke-width="3.5"/>
+          <path d="M445 241c30 12 58 2 95 12l37 12m-108-32c28 1 53 6 77 16" fill="none" stroke="#b4b69b" stroke-width="2.7"/>
+        </g>
+      </g>
+    </svg>
+  </main>
+  <script>
+    const playback = document.querySelector('#playback');
+    const scene = document.querySelector('svg');
+    const rearSpokes = document.querySelector('#rear-spokes');
+    const frontSpokes = document.querySelector('#front-spokes');
+    const crank = document.querySelector('#crank');
+    const nearLeg = document.querySelector('#near-leg');
+    const nearLegLight = document.querySelector('#near-leg-light');
+    const farLeg = document.querySelector('#far-leg');
+    const nearFoot = document.querySelector('#near-foot');
+    const farFoot = document.querySelector('#far-foot');
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    let playing = !reducedMotion.matches;
+    let previousFrame = null;
+    let frameId = 0;
+    let elapsed = 0;
+
+    function draw(seconds) {
+      // 两侧踏板相差半圈，腿部路径使用相同的踏板端点，保持脚与踏板相接。
+      const angle = seconds * 2 * Math.PI / 1.2;
+      const x = Math.cos(angle) * 26;
+      const y = Math.sin(angle) * 26;
+      const nearX = 475 + x;
+      const nearY = 399 + y;
+      const farX = 475 - x;
+      const farY = 399 - y;
+      const nearPath = `M434 261 Q${nearX + 23} ${307 + y * .45} ${nearX} ${nearY - 2}`;
+      nearLeg.setAttribute('d', nearPath);
+      nearLegLight.setAttribute('d', nearPath);
+      farLeg.setAttribute('d', `M425 251 Q${farX + 14} ${305 - y * .45} ${farX} ${farY - 2}`);
+      crank.setAttribute('d', `M${farX} ${farY} L${nearX} ${nearY}`);
+      nearFoot.setAttribute('transform', `translate(${nearX} ${nearY - 7})`);
+      farFoot.setAttribute('transform', `translate(${farX} ${farY - 4})`);
+
+      // 轮缘的线速度与路面标线一致。
+      const wheelRotation = (seconds * 220 / 1.05 / 79 * 180 / Math.PI) % 360;
+      rearSpokes.setAttribute('transform', `rotate(${wheelRotation})`);
+      frontSpokes.setAttribute('transform', `rotate(${wheelRotation + 28})`);
+    }
+
+    function tick(now) {
+      if (previousFrame !== null) elapsed += (now - previousFrame) / 1000;
+      previousFrame = now;
+      draw(elapsed);
+      frameId = requestAnimationFrame(tick);
+    }
+
+    function syncPlayback() {
+      cancelAnimationFrame(frameId);
+      previousFrame = null;
+      scene.classList.toggle('paused', !playing);
+      playback.textContent = playing ? '暂停动画' : '播放动画';
+      if (playing) frameId = requestAnimationFrame(tick);
+    }
+
+    playback.addEventListener('click', () => {
+      playing = !playing;
+      syncPlayback();
+    });
+    reducedMotion.addEventListener('change', (event) => {
+      playing = !event.matches;
+      syncPlayback();
+    });
+    draw(0);
+    syncPlayback();
+  </script>
+</body>
+</html>
