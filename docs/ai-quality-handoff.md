@@ -7,8 +7,8 @@
 | 最近更新 | 2026-12-28，效果优化 A |
 | 起始基线 | 后端仓库 `dev@ca9ccd0`，交接分支 `codex/ai-quality-handoff` |
 | 当前进度 | 四个治理阶段已验收 4/4 |
-| 下一项 | **A** 已覆盖提醒后的必要补读和无效往返。下一步验证模型能否自主定位目标，固定同一合成页面和字段，仅改变需求中是否点名路径，记录首写前读数、改错文件和未写交验。新一轮真实调用需单独授权。B、C 尚未开始。 |
-| 未决事项 | [PR #3](https://github.com/Salvation0410/VibeForge-backend/pull/3) 目标 dev，未合并。合成文件单轮真实模型对照已做，未创建应用或浏览器验收。当前账本已满，不再发送。 |
+| 下一项 | **A** 先查写后补读，原样本未点名子组件和面板双改优先。再验真实应用及四条路径，B、C 暂未启动。详见[真实多轮对照](vue-heading-localization-20261228.md)。 |
+| 未决事项 | [PR #3](https://github.com/Salvation0410/VibeForge-backend/pull/3) 目标 dev，未合并。本轮已获项目效果优化、分析、对照及真实应用验收不限模型调用授权，仅用独立不限账本，保留原有限账本。未验真实应用。 |
 | 后续顺序 | 1 质量基础 → 2 工作流状态 → 3 历史回归 → 4 自动门禁 → A 降低重复读取 → B 提高首次成功率 → C 验证实际功能 |
 
 用户要求按顺序推进。每轮可以完成一项或多项，前一阶段验收有证据后再进入下一阶段。新会话先读 [仓库协作规则](../AGENTS.md) 和本页，核对实际分支、最近提交及工作区。若交接分支尚未合入目标分支，保留其依赖关系，避免从缺少本页的旧基线重新开始。按仓库规则为本轮建独立分支。
@@ -146,3 +146,4 @@
 | 2026-12-28 / `codex/ai-quality-foundation` / `a85ab78` | 4.4 已验收，A 基线完成 | [远端运行 52217220890](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52217220890) 的 Python、Java/Node 两步均成功。 | 四路径固定模型专项 6 通过，见上方基线。 | 只验证触发机制，不能据此推算真实用户成功率。 |
 | 2026-12-28 / `codex/ai-quality-foundation` / `bac5444` | A 部分完成 | 60 次合成模型对照未复现稳定改善。撤回实验改动，只保留双路径回归。 | 本地统一入口 125 Python、85 Node、29 Java 全部通过。[上一版 CI](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52218032221) 成功。 | A 仍需多轮证据。B、C 未启动。 |
 | 2026-12-28 / `codex/ai-read-replay` / `58533ac` | A 离线回放 5 项通过 | 依赖尚未合并的治理分支，测试随 PR #3 向 dev 提交。区分可见目标、被省略目标、无写交验。 | `python scripts/quality/check.py` 通过 128 Python、85 Node、29 Java。基线 [58533ac CI](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52219556515) 成功。 | 未新增真实调用，未验证自主定位和多轮收敛。 |
+| 2026-12-28 / `codex/vue-target-localization` / `359d03a` | A 部分完成，`e46ed97` | 原双改、依赖即使点名路径也交替补读。先补失败回归，再为超限静态标题加可撤回线索。32 项精确完成 16→32，补读 84→44，写后 4→15。全轮 454 次预占，含中间异常，见[专项数据和失败记录](vue-heading-localization-20261228.md)。 | `python scripts/quality/check.py` 通过 Python 137、Node 85、Java 29。AI_SERVICE_POSTGRES_INTEGRATION=true 下 pytest 的 test_vue*、test_subgraphs、test_tool_contract 共 1209 通过。基线 PR #3 regression 成功，本轮随 PR #3 提交，远端 CI 待核实。 | 检查写后额外读，隔离 MySQL 联调，补四路径真实证据。合成 Vite 构建未覆盖浏览器或正式修复。 |
