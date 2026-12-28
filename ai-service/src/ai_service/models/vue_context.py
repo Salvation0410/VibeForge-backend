@@ -14,6 +14,7 @@ from ai_service.models.input_review import InputReviewError
 logger = logging.getLogger(__name__)
 
 HISTORY_MESSAGE_BYTES = 24 * 1024
+EDIT_READ_HISTORY_BYTES = 32 * 1024
 _PATH_FIELDS = ("relativeFilePath", "relativeDirPath", "query")
 
 
@@ -279,6 +280,10 @@ def project_vue_context(
     # 最新结果是模型下一步操作的直接依据，放不下必须失败，不能诱导反复重读同一大文件。
     # 最近批次是原历史的后缀，逆序试放天然优先于更早的读取。
     omitted_recent = False
+    # 只为已有项目的关联全文留出额外空间。摘要、单条最新结果及修复仍按原上限校验。
+    extend_reads = (
+        existing_edit and type(batch_size) is int and batch_size in (1, 2) and is_complete_file_read(history[-1])
+    )
     for index in range(len(history) - 1, -1, -1):
         if index in stale:
             continue
@@ -286,7 +291,11 @@ def project_vue_context(
         summaries[index] = deepcopy(history[index])
         if index == len(history) - 1:
             require_payload("LATEST_RESULT")
-        elif _message_bytes(summaries) > HISTORY_MESSAGE_BYTES or not fits(projected):
+            continue
+        limit = (
+            EDIT_READ_HISTORY_BYTES if extend_reads and is_complete_file_read(history[index]) else HISTORY_MESSAGE_BYTES
+        )
+        if _message_bytes(summaries) > limit or not fits(projected):
             summaries[index] = summary
             omitted_recent |= index in recent_reads
     if omitted_recent:

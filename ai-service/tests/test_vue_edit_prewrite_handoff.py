@@ -233,11 +233,12 @@ async def test_old_progress_without_new_fields_reserves_and_cancellation_precede
     ("只修改首页标题（src/App.vue）", "src/App.vue", 5),
 ])
 async def test_alternating_budget_omissions_warn_then_write_or_handoff(settings, caplog, prompt, target, reads):
+    # 两份源码经双层转义后合计超过 32 KiB，仍须覆盖省略纠偏及交验。
     class LargeReadGateway(BuildGateway):
         async def invoke(self, name, arguments, **kwargs):
             result = await super().invoke(name, arguments, **kwargs)
             if name == "file_read":
-                return {"content": arguments["relativeFilePath"] + "x" * 9000 + '"' * 1500}
+                return {"content": arguments["relativeFilePath"] + "x" * 9000 + '"' * 2100}
             return result
 
     class AlternatingEdit(FakeModel):
@@ -297,7 +298,7 @@ def test_existing_edit_compacts_stale_reads_and_preserves_complete_latest_batch(
     from ai_service.models.vue_context import HISTORY_MESSAGE_BYTES, _message_bytes
     from test_vue_context import record
 
-    source = "x" * 9000 if can_fit else "x" * 9000 + '"' * 1500
+    source = "x" * 9000 if can_fit else "x" * 9000 + '"' * 2100
     history = [record(i, source, "src/App.vue") for i in range(1, 21)]
     history.append(record(21, source, "src/Card.vue"))
     context = {"toolResults": history, "_modifyLatestBatchSize": 2}
@@ -317,7 +318,7 @@ def test_existing_edit_compacts_stale_reads_and_preserves_complete_latest_batch(
 def test_omitted_heading_hint_is_optional_and_never_counts_as_visible():
     from test_vue_context import record
 
-    padding = "x" * 9000 + '"' * 1500
+    padding = "x" * 9000 + '"' * 2100
     title = "<template><main><h2>商品详情</h2></main></template>"
     history = [record(1, title + padding, "src/Card.vue"), record(2, padding, "src/App.vue")]
     context = {"prompt": "首页标题沿用卡片标题", "toolResults": history, "_modifyLatestBatchSize": 1}
@@ -341,7 +342,7 @@ def test_omitted_heading_hint_is_optional_and_never_counts_as_visible():
 def test_warned_heading_edit_distinguishes_reference_from_write_target():
     from test_vue_context import record
 
-    padding = "中" * 5000
+    padding = "中" * 5600
     card = record(1, "<template><h2>商品详情</h2></template>" + padding, "src/Card.vue")
     app = record(2, padding, "src/App.vue")
     context = {"prompt": "首页标题沿用卡片标题", "toolResults": [card, app],
@@ -374,7 +375,7 @@ def test_alternating_heading_evidence_in_final_messages(settings, count):
     # 四次预读后卡片可见，再补读首页时两者对换，摘要始终不能算作可写全文。
     paths = ["src/App.vue", "src/Card.vue"]
     titles = ["首页", "商品详情"]
-    padding = "<!--" + "x" * 9000 + '"' * 1500 + "-->"
+    padding = "<!--" + "x" * 9000 + '"' * 2100 + "-->"
     history = [
         record(i, f"<template><h2>{titles[i % 2]}</h2></template>" + padding, paths[i % 2])
         for i in range(count)
@@ -406,7 +407,7 @@ def test_alternating_heading_evidence_in_final_messages(settings, count):
 def test_ambiguous_heading_is_not_dependency_evidence(template):
     from test_vue_context import record
 
-    large = "x" * 9000 + '"' * 1500
+    large = "x" * 9000 + '"' * 2100
     context = {"prompt": "修改标题", "toolResults": [record(1, template + large), record(2, large)], "_modifyLatestBatchSize": 2}
     assert "staticHeadingHint" not in str(project_vue_context(context, fits=lambda _: True))
 
@@ -468,7 +469,7 @@ def test_postwrite_reread_distinguishes_history_from_current_version(barrier, mo
 @pytest.mark.parametrize("same_batch", [False, True])
 async def test_postwrite_omitted_second_target_remains_editable(settings, same_batch):
     first, second = "src/App.vue", "src/Card.vue"
-    padding = "x" * 9000 + '"' * 1500
+    padding = "x" * 9000 + '"' * 2100
     files = {first: "书架" + padding, second: "计划" + padding}
 
     class Gateway(BuildGateway):
