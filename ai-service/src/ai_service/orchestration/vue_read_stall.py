@@ -1,4 +1,4 @@
-"""只识别修复阶段的重复完整读取，不推断源码质量或全工程未变化。"""
+"""识别 Vue 生成和修复阶段的重复完整读取，不推断源码质量或全工程未变化。"""
 
 from typing import Any
 from pathlib import PurePosixPath
@@ -29,30 +29,34 @@ def record_visible_read(loop, item, history):
         path = normalize(path)
     omitted_unchanged = False
     if is_complete_file_read(item):
-        fingerprint = file_content_fingerprint(item["result"]["content"])
-        if progress["visible_files"].get(path) == fingerprint:
+        content = item["result"]["content"]
+        visible = progress["visible_files"].get(path)
+        if visible is not None and visible == file_content_fingerprint(content):
             progress["visible_repeat_count"] = loop.get("visible_repeat_count", 0) + 1
             progress["visible_repeat_total"] += 1
-        elif any(
-            is_complete_file_read(old)
-            and normalize(old["arguments"]["relativeFilePath"]) == path
-            and file_content_fingerprint(old["result"]["content"]) == fingerprint
-            for old in history
-        ):
-            progress["omitted_reread_count"] += 1
-            if loop.get("modify_batch_context_enabled") and loop.get("modify_visibility_known"):
-                # 只有最近一次同路径操作仍是同份完整源码才累计；不能跨未知结果或内容变化。
-                latest = next(
-                    (
+        else:
+            # 优先查最近的相同全文，先排除写操作和内容不符的版本，避免逐项编码和计算指纹。
+            match = next(
+                (
+                    old
+                    for old in reversed(history)
+                    if old.get("tool") == "file_read"
+                    and old.get("result", {}).get("content") == content
+                    and is_complete_file_read(old)
+                    and normalize(old["arguments"]["relativeFilePath"]) == path
+                ),
+                None,
+            )
+            if match is not None:
+                progress["omitted_reread_count"] += 1
+                if loop.get("modify_batch_context_enabled") and loop.get("modify_visibility_known"):
+                    # 历史命中只证明曾经读过。连续计数还要求该条记录是最近一次同路径操作。
+                    latest = next(
                         old
                         for old in reversed(history)
                         if normalize(old.get("arguments", {}).get("relativeFilePath")) == path
-                    ),
-                    {},
-                )
-                omitted_unchanged = is_complete_file_read(latest) and (
-                    file_content_fingerprint(latest["result"]["content"]) == fingerprint
-                )
+                    )
+                    omitted_unchanged = latest is match
     elif item.get("tool") in {"file_write", "file_modify", "file_delete"}:
         # 同批后续工具还使用先前模型消息；写入后不能继续把旧指纹视为有效。
         progress["visible_files"].pop(path, None)

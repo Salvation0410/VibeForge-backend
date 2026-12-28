@@ -368,3 +368,99 @@ def test_heading_hint_cannot_displace_latest_read_at_history_limit():
     assert _message_bytes(result["toolResults"]) == HISTORY_MESSAGE_BYTES
     assert result["toolResults"][-1] == latest
     assert "staticHeadingHint" not in str(result)
+
+
+@pytest.mark.parametrize("barrier", ["write", "truncated", "changed", "none", "unknown_visibility"])
+def test_postwrite_reread_distinguishes_history_from_current_version(barrier, monkeypatch):
+    from ai_service.orchestration import vue_read_stall as stall
+    from test_vue_context import record
+
+    target = "src/Card.vue"
+    text = "标题" * 5000
+    current = record(60, text, target)
+    history = [record(i, text + str(i), target) for i in range(1, 56)]
+    history.append(record(56, text, target))
+    if barrier == "write":
+        history.append(record(57, "", target, "file_modify"))
+    if barrier == "truncated":
+        partial = record(57, text, target)
+        partial["result"]["truncated"] = True
+        history.append(partial)
+    if barrier == "changed":
+        history.append(record(57, "不同内容", target))
+    history.append(record(58, "其他", "src/App.vue"))
+    loop = {"modify_batch_context_enabled": True, "modify_visibility_known": barrier != "unknown_visibility",
+            "modify_omitted_read_streak": 1, "successful_write": True}
+    original = deepcopy(history)
+    fingerprints = []
+    fingerprint = stall.file_content_fingerprint
+
+    def count_calls(content):
+        fingerprints.append(len(content))
+        return fingerprint(content)
+
+    monkeypatch.setattr(stall, "file_content_fingerprint", count_calls)
+    progress = stall.record_visible_read(loop, current, history)
+    assert progress["visible_repeat_total"] == 0
+    assert progress["omitted_reread_count"] == 1
+    # 曾经读到过该版本不等于最近同路径操作仍能证明它没有变化。
+    assert progress["modify_omitted_read_streak"] == (2 if barrier == "none" else 0)
+    assert history == original and loop["modify_omitted_read_streak"] == 1
+    assert len(fingerprints) <= 1
+
+
+@pytest.mark.parametrize("same_batch", [False, True])
+async def test_postwrite_omitted_second_target_remains_editable(settings, same_batch):
+    first, second = "src/App.vue", "src/Card.vue"
+    padding = "x" * 9000 + '"' * 1500
+    files = {first: "书架" + padding, second: "计划" + padding}
+
+    class Gateway(BuildGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            path = arguments["relativeFilePath"]
+            if name == "file_read":
+                return {"content": files[path]}
+            assert name == "file_modify"
+            assert files[path].count(arguments["oldContent"]) == 1
+            files[path] = files[path].replace(arguments["oldContent"], arguments["newContent"])
+            return result
+
+    def read(path):
+        return ToolCall("file_read", {"relativeFilePath": path})
+
+    def change(path, old, new):
+        return ToolCall("file_modify", {"relativeFilePath": path, "oldContent": old, "newContent": new})
+
+    class TwoTitles(FakeModel):
+        async def generate(self, branch, context):
+            visible = visible_file_fingerprints(project_vue_context(context, fits=lambda _: True))
+            self.calls.append(visible)
+            history = context["toolResults"]
+            if not history:
+                tools = [read(second), read(first)]
+            elif len(history) == 2:
+                assert set(visible) == {first}
+                tools = [change(first, "书架", "我的书架")]
+                if same_batch:
+                    tools.append(read(second))
+            elif len(history) == 3:
+                tools = [read(second)]
+            elif len(history) == 4:
+                # 第二份源码必须重新可见，不能根据第一份写入回执判定双改完成。
+                assert second in visible
+                assert set(history[2]["arguments"]) == {"relativeFilePath"}
+                tools = [change(second, "计划", "本周阅读")]
+            else:
+                return ModelTurn("交验")
+            return ModelTurn("处理标题", tool_calls=tools, vue_visible_files=visible)
+
+    model, gateway = TwoTitles(), Gateway()
+    graph = build_vue_tool_subgraph(make_workflow(settings, model, MemoryCheckpoint(), gateway),
+                                   EventEmitter("subgraph-test"), "42:subgraph-test", {})
+    result = await graph.ainvoke({**initial(), "context": {
+        "currentArtifact": {"exists": True}, "prompt": "修改首页与卡片标题",
+    }}, {"recursion_limit": vue_recursion_limit(settings)})
+    assert files == {first: "我的书架" + padding, second: "本周阅读" + padding}
+    assert result["tool_call_count"] == 5
+    assert len(model.calls) == (4 if same_batch else 5)
