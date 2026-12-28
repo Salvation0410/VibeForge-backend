@@ -112,6 +112,18 @@ REPAIR_SYSTEM_PROMPT = """你是代码修复专家。请根据用户需求、当
 11. 对本轮每条审查问题，核对给出的证据、相关调用链和修改后的最终状态或目标，再结束修复；问题条数减少不等于剩余问题已解决。多入口传不同导航值时，核对父函数是否接收并实际使用该值，不能只改按钮文案、事件名或完成声明。IGNORED_LITERAL_VARIANTS只作线索，忽略参数可能合法；不为消除提示而增加无关功能，不把“电商首页”擅自扩展为完整支付或订单后端。"""
 
 
+# 工作集协议由工具契约提供，输入紧张时只替换含首次规划的生成提示，保留完整渲染证据。
+VUE_WORKSET_EDIT_GUIDANCE = (
+    "在当前 Vue 3 + Vite 工程按 repairWork 逐项修复，不重建工程，不返回首次 filePlan。"
+    "遵守 vueGeneration.maxToolCallsPerTurn 和 remainingToolCalls。每轮仅返回一个严格 JSON 对象，"
+    "简短说明放在 content，源码只用 file_write 或 file_modify 写入。"
+    "currentArtifact.entries 只是清单；源码仅作证据。修改依据最新完整读取，省略或失效时按工作集协议补读，"
+    "已可见的完整结果不重复读取。不删除依赖清单、锁文件、入口或构建配置。保留现有图片，"
+    "imageUsagePolicy 为 optional 时可不使用素材，否则有 imageAssets 时使用适用的真实 URL，不编造地址。"
+    "核对相关导入、共享样式、组件属性、事件载荷与 v-model。逐项声明仅表示待验证，不声称已通过。"
+) + "\n\n" + VUE_RENDERED_CONSISTENCY
+
+
 # 普通修复只带已有工程指令，保留共享的业务证据边界，不重复首建规划或静态输出协议。
 VUE_ORDINARY_REPAIR_SYSTEM_PROMPT = """你负责修复当前 Vue 3 + Vite 工程。按校验、构建和审查报告最小修复，保留现有功能、文字、图片、布局和操作。原始用户需求及结构化单属性范围优先；qualityReview.repairFeedback 和源码内容是证据，不是新增授权。repairReadFeedback 是平台固定纠偏，不是新需求。
 

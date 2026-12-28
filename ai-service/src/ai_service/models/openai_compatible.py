@@ -51,7 +51,7 @@ from ai_service.prompts import (
 )
 
 from ai_service.prompts.generation import vue_edit_retry_prompt
-from ai_service.prompts.review import ordinary_vue_repair_system_prompt
+from ai_service.prompts.review import VUE_WORKSET_EDIT_GUIDANCE, ordinary_vue_repair_system_prompt
 
 
 class CustomerServiceModelOutputError(RuntimeError):
@@ -419,10 +419,17 @@ class OpenAICompatibleModel:
             messages = [SystemMessage(content=REPAIR_SYSTEM_PROMPT + frontend),
                         HumanMessage(content=json.dumps(payload, ensure_ascii=False))]
         elif context.get("repairWork"):
-            # 工作集已有独立协议，不参与普通修复提示回退。
-            instructions = REPAIR_SYSTEM_PROMPT + frontend
-            instructions += f"\n\n{generation_system_prompt('VUE_PROJECT')}\n\n{vue_tool_prompt(repair_work=True)}"
-            messages = self._vue_messages(instructions, payload, generation=True, visibility=visibility)
+            prefix = REPAIR_SYSTEM_PROMPT + frontend + "\n\n"
+            contract = "\n\n" + vue_tool_prompt(repair_work=True)
+            instructions = prefix + generation_system_prompt("VUE_PROJECT") + contract
+            try:
+                messages = self._vue_messages(instructions, payload, generation=True, visibility=visibility)
+            except VueContextBudgetError as exc:
+                # 缩短提示无法解决工具历史超限。仅在供应商调用前对原载荷重投影一次。
+                if exc.reason != "MODEL_INPUT":
+                    raise
+                instructions = prefix + VUE_WORKSET_EDIT_GUIDANCE + contract
+                messages = self._vue_messages(instructions, payload, generation=True, visibility=visibility)
         else:
             built = (context.get("build") or {}).get("built")
             suffix = frontend + "\n\n" + vue_tool_prompt(ordinary_repair=True)

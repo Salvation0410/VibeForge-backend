@@ -616,6 +616,52 @@ async def test_vue_workset_repair_retains_existing_prompt():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["MODEL_INPUT", "HISTORY_BYTES", "HISTORY_AND_MODEL_INPUT"])
+async def test_workset_reprojects_only_input_pressure(monkeypatch, reason):
+    from ai_service.models.vue_context import VueContextBudgetError
+    from ai_service.prompts.generation import VUE_RENDERED_CONSISTENCY
+
+    model = model_with_response('{"content":"核对","toolCalls":[]}')
+    project = model._vue_messages
+    attempts = []
+
+    def constrained(instructions, payload, **kwargs):
+        attempts.append((instructions, payload))
+        if len(attempts) == 1:
+            raise VueContextBudgetError("SUMMARIES", reason)
+        return project(instructions, payload, **kwargs)
+
+    monkeypatch.setattr(model, "_vue_messages", constrained)
+    context = {"codeGenType": "VUE_PROJECT", "repairWork": {"phase": "pre_read"}}
+    if reason != "MODEL_INPUT":
+        with pytest.raises(VueContextBudgetError):
+            await model.repair("候选", context)
+        assert len(attempts) == 1 and model._client.messages is None
+        return
+    await model.repair("候选", context)
+    assert len(attempts) == 2 and attempts[0][1] is attempts[1][1]
+    system = model._client.messages[0].content
+    assert len(system.encode()) < len(attempts[0][0].encode())
+    assert VUE_RENDERED_CONSISTENCY in system
+    assert REPAIR_SYSTEM_PROMPT in system and vue_tool_prompt(repair_work=True) in system
+
+
+@pytest.mark.asyncio
+async def test_workset_oversized_candidate_still_fails_before_provider():
+    from ai_service.models.vue_context import VueContextBudgetError
+
+    model = model_with_response("{}")
+    model._settings = Settings(_env_file=None, model_context_window_tokens=65536)
+    with pytest.raises(VueContextBudgetError):
+        await model.repair("大" * 30000, {
+            "codeGenType": "VUE_PROJECT", "repairWork": {"phase": "pre_read"},
+            "toolResults": [{"toolCallId": "read-1", "tool": "file_read", "arguments": {"relativeFilePath": "src/App.vue"},
+                             "result": {"content": "<template/>"}}],
+        })
+    assert model._client.messages is None
+
+
+@pytest.mark.asyncio
 async def test_static_repair_remains_plain_text_with_strict_repair_prompt():
     model = model_with_response('{"content":"fixed","toolCalls":[]}')
 
