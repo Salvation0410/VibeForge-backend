@@ -312,3 +312,59 @@ def test_existing_edit_compacts_stale_reads_and_preserves_complete_latest_batch(
     else:
         assert projection["toolResults"][0]["result"].get("contextOmitted") is True
         assert "缩小本次修改的工作集" in projection["toolContextPolicy"]
+
+
+def test_omitted_heading_hint_is_optional_and_never_counts_as_visible():
+    from test_vue_context import record
+
+    padding = "x" * 9000 + '"' * 1500
+    title = "<template><main><h2>商品详情</h2></main></template>"
+    history = [record(1, title + padding, "src/Card.vue"), record(2, padding, "src/App.vue")]
+    context = {"prompt": "首页标题沿用卡片标题", "toolResults": history, "_modifyLatestBatchSize": 1}
+    original = deepcopy(context)
+    projected = project_vue_context(context, fits=lambda _: True)
+    assert projected["toolResults"][0]["result"]["staticHeadingHint"] == "商品详情"
+    assert set(visible_file_fingerprints(projected)) == {"src/App.vue"}
+    assert context == original
+    # 实际输入限制导致的省略不等于两份文件超过历史硬上限。
+    small = [record(1, title), record(2, "短文本")]
+    for source, fits in [
+        ({**context, "toolResults": small}, lambda p: "商品详情" not in str(p["toolResults"][0]["result"].get("content", ""))),
+        (context, lambda p: "staticHeadingHint" not in str(p)),
+        ({"prompt": "修改标题", "toolResults": history}, lambda _: True),
+        ({**context, "prompt": "修改背景色"}, lambda _: True),
+        ({**context, "toolResults": [history[0], record(3, "", "src/Card.vue", "file_modify"), history[1]]}, lambda _: True),
+    ]:
+        assert "staticHeadingHint" not in str(project_vue_context(source, fits=fits))
+
+
+@pytest.mark.parametrize("template", [
+    """<template><span title='<h1>伪标题</h1>'></span></template>""",
+    '<template><div v-if="show"><h2>可选</h2></div></template>',
+    "<template><h1>{{title}}</h1></template>",
+    "<template><!-- <h1>旧标题</h1> --></template>",
+    "<template><h1>甲</h1><h2>乙</h2></template>",
+    "<template><h1 v-text='name'>甲</h1></template>",
+    "<script>const x = '<template><h1>甲</h1></template>'</script>",
+])
+def test_ambiguous_heading_is_not_dependency_evidence(template):
+    from test_vue_context import record
+
+    large = "x" * 9000 + '"' * 1500
+    context = {"prompt": "修改标题", "toolResults": [record(1, template + large), record(2, large)], "_modifyLatestBatchSize": 2}
+    assert "staticHeadingHint" not in str(project_vue_context(context, fits=lambda _: True))
+
+
+def test_heading_hint_cannot_displace_latest_read_at_history_limit():
+    from ai_service.models.vue_context import HISTORY_MESSAGE_BYTES, _message_bytes
+    from test_vue_context import record
+
+    first = record(1, "<template><h1>测试</h1></template>" + "中" * 5000)
+    latest = record(2, "中" * 8000)
+    context = {"prompt": "改标题", "toolResults": [first, latest], "_modifyLatestBatchSize": 1}
+    plain = project_vue_context({**context, "prompt": ""}, fits=lambda _: True)
+    latest["result"]["content"] += "x" * (HISTORY_MESSAGE_BYTES - _message_bytes(plain["toolResults"]))
+    result = project_vue_context(context, fits=lambda _: True)
+    assert _message_bytes(result["toolResults"]) == HISTORY_MESSAGE_BYTES
+    assert result["toolResults"][-1] == latest
+    assert "staticHeadingHint" not in str(result)
