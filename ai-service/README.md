@@ -217,6 +217,27 @@ Vue 生成与两种修复提示要求核对页面 ID、父子标题和 ARIA 引�
 
 ## 测试与调试
 
+### Vue 工作流质量检查
+
+在本目录使用 Python 3.12、uv 和本机 Node.js。首次执行 `uv sync --frozen` 安装锁定的开发工具。
+Pyright basic 和 Ruff 默认只检查 `pyproject.toml` 列出的五个模块（Vue 工具循环、可见读取、上下文、子图及其状态定义）。
+基础进度字段由初始化函数一次提供，依赖、可见性和托管补丁字段按阶段补充。修改字段时同步检查入口及后续读取。
+
+```powershell
+uv lock --check
+uv run --frozen pyright
+uv run --frozen ruff check
+uv run --frozen ruff format --check --output-format concise
+uv run --frozen pytest tests/test_vue_progress_contract.py
+uv run --frozen pytest --cov=src/ai_service --cov-report=term
+```
+
+覆盖率按源目录采集，避免测试收集前预先导入业务模块。在仓库根目录可用
+`uv run --project ai-service --frozen pre-commit run --all-files` 验证只读 Ruff 钩子。
+需要本地提交时自动运行，可在根目录执行 `uv run --project ai-service --frozen pre-commit install`。
+
+### 常规回归
+
 常规检查在本目录执行：
 
 ```powershell

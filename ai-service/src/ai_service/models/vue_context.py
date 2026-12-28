@@ -26,9 +26,13 @@ def is_complete_file_read(item: dict[str, Any]) -> bool:
     path = item.get("arguments", {}).get("relativeFilePath")
     content = result.get("content")
     return (
-        item.get("tool") == "file_read" and isinstance(path, str) and bool(path)
-        and set(result) <= {"content", "ok"} and result.get("ok", True) is True
-        and isinstance(content, str) and len(content) <= 12000
+        item.get("tool") == "file_read"
+        and isinstance(path, str)
+        and bool(path)
+        and set(result) <= {"content", "ok"}
+        and result.get("ok", True) is True
+        and isinstance(content, str)
+        and len(content) <= 12000
         and len(content.encode("utf-8", errors="surrogatepass")) <= 48000
     )
 
@@ -53,9 +57,13 @@ def visible_file_fingerprints(projected: dict[str, Any]) -> dict[str, str]:
 def initial_visible_file_fingerprints(projected: dict[str, Any]) -> dict[str, str]:
     """仅首次生成的最终投影可见性，依赖全文算证据，省略路径绝不能算可见。"""
     from ai_service.models.vue_dependencies import dependency_identity
-    visible = {dependency_identity(path): fingerprint
-               for path, fingerprint in visible_file_fingerprints(projected).items()}
-    for item in projected.get("vueDependencyContext", {}).get("files", []):
+
+    visible = {
+        dependency_identity(path): fingerprint for path, fingerprint in visible_file_fingerprints(projected).items()
+    }
+    # 依赖投影中的文件已按路径和完整源码生成，两者均为字符串。
+    files: list[dict[str, str]] = projected.get("vueDependencyContext", {}).get("files", [])
+    for item in files:
         visible[dependency_identity(item["path"])] = file_content_fingerprint(item["content"])
     return visible
 
@@ -73,22 +81,27 @@ def source_message_bytes(content: str) -> int:
 
 def estimate_managed_read_bytes(paths: list[str], source_sizes: dict[str, int]) -> int:
     """估算已选读取的最小封装和已知源码，读取后仍以真实结果为准。"""
-    envelope = [{"toolCallId": "", "tool": "file_read", "arguments": {"relativeFilePath": path},
-                 "result": {"content": ""}} for path in paths]
+    envelope = [
+        {"toolCallId": "", "tool": "file_read", "arguments": {"relativeFilePath": path}, "result": {"content": ""}}
+        for path in paths
+    ]
     # 未知大小只计固定封装，避免把缺少估值的旧检查点误判为超限。
     known_sizes = (source_sizes.get(path) for path in paths)
     return _message_bytes(envelope) + sum(size for size in known_sizes if type(size) is int and size >= 0)
 
 
 def project_managed_patch_context(
-    context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool],
+    context: dict[str, Any],
+    *,
+    fits: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any]:
     """托管读取连续执行，只发送最后一批且必须和选择顺序完全一致。"""
     paths = context["repairPatch"]["readFiles"]
-    reads = context.get("toolResults", [])[-len(paths):] if paths else []
-    if not paths or [item.get("arguments", {}).get("relativeFilePath") for item in reads] != paths or any(
-        not is_complete_file_read(item) or not item["result"]["content"]
-        for item in reads
+    reads = context.get("toolResults", [])[-len(paths) :] if paths else []
+    if (
+        not paths
+        or [item.get("arguments", {}).get("relativeFilePath") for item in reads] != paths
+        or any(not is_complete_file_read(item) or not item["result"]["content"] for item in reads)
     ):
         logger.warning("Vue managed patch context rejected reason=INCOMPLETE_READ_SET file_count=%d", len(paths))
         raise VueContextBudgetError("MANAGED_READ_SET", "INCOMPLETE_READ_SET")
@@ -96,8 +109,13 @@ def project_managed_patch_context(
     try:
         require_vue_budget("MANAGED_READ_SET", reads, lambda: fits(projected))
     except VueContextBudgetError as exc:
-        logger.warning("Vue managed patch context rejected reason=%s file_count=%d history_bytes=%d history_limit=%d",
-                       exc.reason, len(reads), exc.history_bytes, exc.history_limit)
+        logger.warning(
+            "Vue managed patch context rejected reason=%s file_count=%d history_bytes=%d history_limit=%d",
+            exc.reason,
+            len(reads),
+            exc.history_bytes,
+            exc.history_limit,
+        )
         raise
     return projected
 
@@ -128,17 +146,27 @@ def require_vue_budget(stage: str, history: object, fits: Callable[[], bool]) ->
         # 普通投影原先在历史超限时不进入输入测量，保留原错误优先级。
         input_exceeded = False
     if history_exceeded or input_exceeded:
-        reason = ("HISTORY_AND_MODEL_INPUT" if history_exceeded and input_exceeded
-                  else "HISTORY_BYTES" if history_exceeded else "MODEL_INPUT")
+        reason = (
+            "HISTORY_AND_MODEL_INPUT"
+            if history_exceeded and input_exceeded
+            else "HISTORY_BYTES"
+            if history_exceeded
+            else "MODEL_INPUT"
+        )
         raise VueContextBudgetError(stage, reason, history_bytes)
 
 
-def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, Any]], bool],
-                        require: Callable[[str, dict[str, Any]], None] | None = None) -> dict[str, Any]:
+def project_vue_context(
+    context: dict[str, Any],
+    *,
+    fits: Callable[[dict[str, Any]], bool],
+    require: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """按新近程度选取完整结果；摘要显式标记省略，绝不截取半份源码。"""
     if "sources" in context.get("vueDependencyContext", {}):
         # 局部导入避免纯源码收集函数与原历史投影相互初始化。
         from ai_service.models.vue_dependency_projection import project_dependency_context
+
         return project_dependency_context(context, fits=fits)
     existing_edit = "_modifyLatestBatchSize" in context
     batch_size = context.get("_modifyLatestBatchSize")
@@ -148,12 +176,15 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
     history = context.get("toolResults", [])
     if not history:
         return context
-    projected = {**context, "toolContextPolicy": (
-        "toolResults 中 contextOmitted=true 的结果仅为操作摘要，不是完整源码；"
-        "修改前若所需源码已省略，请按 arguments 中路径重新 file_read，只读取当前任务需要的文件。"
-        "reason=superseded 表示该读取结果已被后续读取或成功修改替代，不得使用旧源码覆盖当前文件。"
-        "省略不代表文件缺失，也不能仅凭操作摘要认定实现完整。"
-    )}
+    projected = {
+        **context,
+        "toolContextPolicy": (
+            "toolResults 中 contextOmitted=true 的结果仅为操作摘要，不是完整源码；"
+            "修改前若所需源码已省略，请按 arguments 中路径重新 file_read，只读取当前任务需要的文件。"
+            "reason=superseded 表示该读取结果已被后续读取或成功修改替代，不得使用旧源码覆盖当前文件。"
+            "省略不代表文件缺失，也不能仅凭操作摘要认定实现完整。"
+        ),
+    }
     summaries = []
     stale = set()
     touched = set()
@@ -168,12 +199,19 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
         if item["tool"] in {"file_read", "file_write", "file_modify", "file_delete"} and item["result"].get("ok", True):
             touched.add(path)
     for index, item in enumerate(history):
-        summaries.append({
-            "toolCallId": item["toolCallId"], "tool": item["tool"],
-            "arguments": {key: value for key, value in item.get("arguments", {}).items() if key in _PATH_FIELDS},
-            "result": {"contextOmitted": True, "reason": "superseded" if index in stale else "history_budget",
-                       **({"ok": item["result"]["ok"]} if "ok" in item["result"] else {})},
-        })
+        summaries.append(
+            {
+                "toolCallId": item["toolCallId"],
+                "tool": item["tool"],
+                "arguments": {key: value for key, value in item.get("arguments", {}).items() if key in _PATH_FIELDS},
+                "result": {
+                    "contextOmitted": True,
+                    "reason": "superseded" if index in stale else "history_budget",
+                    **({"ok": item["result"]["ok"]} if "ok" in item["result"] else {}),
+                },
+            }
+        )
+
     def require_payload(stage: str):
         if require is not None:
             require(stage, projected)
@@ -183,9 +221,14 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
     if existing_edit:
         # 已失效的重复读取不占模型预算；完整审计历史保持原样。
         indices = [index for index in range(len(history)) if index not in stale or index == len(history) - 1]
-        recent_read_indices = {index for index in indices
-            if type(batch_size) is int and 1 <= batch_size <= 2 and index >= len(history) - batch_size
-            and is_complete_file_read(history[index])}
+        recent_read_indices = {
+            index
+            for index in indices
+            if type(batch_size) is int
+            and 1 <= batch_size <= 2
+            and index >= len(history) - batch_size
+            and is_complete_file_read(history[index])
+        }
         history = [history[index] for index in indices]
         summaries = [summaries[index] for index in indices]
         recent_reads = {position for position, index in enumerate(indices) if index in recent_read_indices}
@@ -200,8 +243,9 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
         required = set(active["files"])
         for index, item in enumerate(history):
             path = item.get("arguments", {}).get("relativeFilePath")
-            if index not in stale and (path in required or (
-                    index == len(history) - 1 and item.get("tool") != "file_read")):
+            if index not in stale and (
+                path in required or (index == len(history) - 1 and item.get("tool") != "file_read")
+            ):
                 summaries[index] = deepcopy(item)
         require_payload("ACTIVE_WORKSET")
         return projected
@@ -221,7 +265,9 @@ def project_vue_context(context: dict[str, Any], *, fits: Callable[[dict[str, An
     if omitted_recent:
         # 提示本身也要通过实际输入预算；放不下时保留原提示与完整结果。
         original = projected["toolContextPolicy"]
-        projected["toolContextPolicy"] += "最近同批的部分源码无法一起保留；先缩小本次修改的工作集，不要交替重复读取同一组文件。"
+        projected["toolContextPolicy"] += (
+            "最近同批的部分源码无法一起保留；先缩小本次修改的工作集，不要交替重复读取同一组文件。"
+        )
         if not fits(projected):
             projected["toolContextPolicy"] = original
     return projected

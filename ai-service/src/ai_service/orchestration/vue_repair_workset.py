@@ -51,7 +51,7 @@ class RepairPlanError(ValueError):
         if reason not in PLAN_REJECTION_REASONS | {STALLED_REASON}:
             raise ValueError("未知修复计划诊断原因")
         self.reason = reason
-        self.plan_rejection = None
+        self.plan_rejection: dict[str, object] | None = None
         self.code = "VUE_REPAIR_WORKSET_STALLED" if reason == STALLED_REASON else "VUE_REPAIR_PLAN_INVALID"
         message = ("当前问题已读取必要文件，请先完成修改再继续" if reason == STALLED_REASON
                    else "修复计划或完成声明不符合当前问题及文件范围")

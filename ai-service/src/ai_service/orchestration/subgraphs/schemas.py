@@ -1,15 +1,16 @@
 """阶段数据契约；不继承完整请求状态，防止无关字段进入嵌套检查点。"""
 
-from typing import Any, TypedDict
+from typing import Any, Required, TypedDict
 
 
 class GenerationInput(TypedDict, total=False):
     """生成及追踪需要的最小输入；模型所需会话信息已包含在 context。"""
 
-    app_id: str
-    request_id: str
-    code_gen_type: str
-    context: dict[str, Any]
+    # 入口必须提供请求身份、类型和上下文，累计计数仍允许沿用旧输入的默认值。
+    app_id: Required[str]
+    request_id: Required[str]
+    code_gen_type: Required[str]
+    context: Required[dict[str, Any]]
     repair_count: int
     tool_call_count: int
 
@@ -25,7 +26,7 @@ class StaticGenerationOutput(TypedDict, total=False):
 class GenerationOutput(StaticGenerationOutput, total=False):
     """Vue 工具执行额外更新上下文和跨阶段工具预算。"""
 
-    context: dict[str, Any]
+    context: Required[dict[str, Any]]
     tool_call_count: int
 
 
