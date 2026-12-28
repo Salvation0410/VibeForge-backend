@@ -4,7 +4,7 @@ import pytest
 
 from ai_service.orchestration.events import EventEmitter
 from ai_service.orchestration.subgraphs.vue import build_vue_tool_subgraph
-from ai_service.orchestration.vue_tool_loop import VueLoopProgress, initial_progress
+from ai_service.orchestration.vue_tool_loop import VueLoopProgress, _postwrite_reason, initial_progress
 from conftest import FakeModel, MemoryCheckpoint
 from test_vue_subgraph import initial, make_workflow
 
@@ -57,3 +57,19 @@ async def test_stage_initialization(settings, node, exists, legacy, first, edit,
             assert "managed_patch" not in progress
             return
     pytest.fail("未观察到初始化节点输出")
+
+
+@pytest.mark.parametrize(
+    ("remaining", "has_next", "reads", "reason"),
+    [
+        (13, True, 2, None),
+        (12, True, 3, "NEXT_REPAIR_RESERVE"),
+        (13, True, 3, "READ_BATCH_LIMIT"),
+        (5, False, 2, None),
+        (4, False, 3, "LOW_TOOL_BUDGET"),
+        (5, False, 3, "READ_BATCH_LIMIT"),
+    ],
+)
+def test_postwrite_boundary_and_reason_priority(remaining, has_next, reads, reason):
+    # 同批触及两个边界时，保留原预算诊断优先级。
+    assert _postwrite_reason(remaining=remaining, has_next_repair=has_next, read_batches=reads) == reason

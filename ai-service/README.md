@@ -236,6 +236,19 @@ uv run --frozen pytest --cov=src/ai_service --cov-report=term
 `uv run --project ai-service --frozen pre-commit run --all-files` 验证只读 Ruff 钩子。
 需要本地提交时自动运行，可在根目录执行 `uv run --project ai-service --frozen pre-commit install`。
 
+#### Vue 阶段状态和交验边界
+
+子图入口把历史迁到私有通道，沿用请求累计工具数。每个新阶段重新建立基础进度，写入标记默认关闭，读批次计数为零。以下标记由入口设置，工具节点记录真实结果，批次结束后才判断交验。交验仍需原构建及审查。
+
+| 路径 | 入口与阶段字段 | 退出边界 |
+|---|---|---|
+| 首次生成 | 基线明确不存在时启用 dependency_context_enabled 和 initial_handoff_enabled | 已确认规划文件与配图就绪后，使用首次生成的重复读和预留判断 |
+| 已有应用修改 | 基线明确存在时启用 modify_batch_context_enabled | 写前区分可见重复和省略补读，写后符合条件才按额度或只读批次交验 |
+| 普通修复 | 清除上阶段反馈，repair_count 加一，按证据决定 repair_work | 写前有单独的停滞规则，写后检查写入循环、重复读取及额度 |
+| 托管修复 | 具备工作集和补丁能力时初始化 managed_patch，清空 repair_work | select、读取、patch、预检、写入依次执行，托管分支独立决定下一步 |
+
+普通修改和普通修复写后仍有后续机会时预留 12 次，末轮或缺轮次时用 4 次。与连续三个完整纯读批次同时触发时，额度诊断优先。该判断不覆盖首次生成或托管分支。
+
 ### 常规回归
 
 常规检查在本目录执行：

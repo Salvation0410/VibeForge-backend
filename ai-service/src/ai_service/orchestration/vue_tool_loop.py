@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
-from typing import Any, TYPE_CHECKING, TypedDict
+from typing import Any, Literal, TYPE_CHECKING, TypedDict
 
 from ai_service.models.tool_contract import validate_vue_tool_call
 from ai_service.models.vue_dependencies import record_dependency_sources, ordered_pending_files
@@ -53,6 +53,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class PendingTool(TypedDict):
+    """已经过批次校验的工具，参数结构由各工具契约约束。"""
+
+    name: str
+    arguments: dict[str, Any]
+
+
+class ToolHistoryEntry(TypedDict):
+    """本轮新写入的历史条目，不对旧记录推断缺失字段。"""
+
+    toolCallId: str
+    tool: str
+    result: dict[str, Any]
+    arguments: dict[str, Any]
+
+
 class VueStageFields(TypedDict, total=False):
     """由子图入口或后续批次按需补充，基础初始化和旧检查点允许缺失。"""
 
@@ -82,9 +98,9 @@ class VueLoopProgress(VueStageFields):
     image_retries: int
     image_used: bool
     turn: dict[str, Any]
-    pending_tools: list[dict[str, Any]]
+    pending_tools: list[PendingTool]
     tool_cursor: int
-    next_step: str
+    next_step: Literal["execute_tool", "model_turn", "managed_model", "finish"]
     call_id_prefix: str
     started_at: str
     batch_has_successful_write: bool
@@ -152,6 +168,18 @@ def initial_progress(context: dict[str, Any], prefix: str, started_at: str) -> V
         "modify_prewrite_warning_visible_total": 0,
         "latest_batch_size": 0,
     }
+
+
+def _postwrite_reason(
+    *, remaining: int, has_next_repair: bool, read_batches: int
+) -> Literal["NEXT_REPAIR_RESERVE", "LOW_TOOL_BUDGET", "READ_BATCH_LIMIT"] | None:
+    """只处理已满足交验资格的完整批次，额度原因优先于连续读原因。"""
+    reserve = NEXT_REPAIR_TOOL_RESERVE if has_next_repair else REPAIR_TOOL_RESERVE
+    if remaining <= reserve:
+        return "NEXT_REPAIR_RESERVE" if has_next_repair else "LOW_TOOL_BUDGET"
+    if read_batches >= REPAIR_READ_BATCH_LIMIT:
+        return "READ_BATCH_LIMIT"
+    return None
 
 
 def create_vue_loop_nodes(
@@ -436,20 +464,18 @@ def create_vue_loop_nodes(
         loop = record_initial_result(loop, {"tool": call["name"], "arguments": arguments, "result": result})
         if loop.get("repair_work"):
             loop["repair_work"] = record_work_result(loop["repair_work"], {"tool": call["name"], "result": result})
-        tool_results = [
-            *state["vue_tool_results"],
-            {
-                "toolCallId": tool_call_id,
-                "tool": call["name"],
-                "result": result,
-                # 路径用于模型关联读取与后续修改，禁止将写入源码复制进历史参数。
-                "arguments": {
-                    key: value
-                    for key, value in arguments.items()
-                    if key in {"relativeFilePath", "relativeDirPath", "query"}
-                },
+        entry: ToolHistoryEntry = {
+            "toolCallId": tool_call_id,
+            "tool": call["name"],
+            "result": result,
+            # 路径用于关联读取与后续修改，禁止将写入源码复制进历史参数。
+            "arguments": {
+                key: value
+                for key, value in arguments.items()
+                if key in {"relativeFilePath", "relativeDirPath", "query"}
             },
-        ]
+        }
+        tool_results = [*state["vue_tool_results"], entry]
         context = state["context"]
         update = {}
         written_files = set(loop["written_files"])
@@ -620,11 +646,11 @@ def create_vue_loop_nodes(
                     state.get("repair_count", workflow.settings.max_repair_attempts)
                     < workflow.settings.max_repair_attempts
                 )
-                reserve = NEXT_REPAIR_TOOL_RESERVE if has_next_repair else REPAIR_TOOL_RESERVE
-                if workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0) <= reserve:
-                    budget_reason = "NEXT_REPAIR_RESERVE" if has_next_repair else "LOW_TOOL_BUDGET"
-                elif loop.get("read_only_batches", 0) >= REPAIR_READ_BATCH_LIMIT:
-                    budget_reason = "READ_BATCH_LIMIT"
+                budget_reason = _postwrite_reason(
+                    remaining=workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0),
+                    has_next_repair=has_next_repair,
+                    read_batches=loop.get("read_only_batches", 0),
+                )
             initial_reason = None
             if ready and loop.get("initial_handoff_enabled") is True:
                 current = {**state, "vue_loop": loop}
