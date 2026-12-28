@@ -7,8 +7,8 @@
 | 最近更新 | 2026-12-28，效果优化 A |
 | 起始基线 | 后端仓库 `dev@ca9ccd0`，交接分支 `codex/ai-quality-handoff` |
 | 当前进度 | 四个治理阶段已验收 4/4 |
-| 下一项 | **A** 已拆分写后补读，下一步核对全部替换后 7 次同内容补读是否有必要，区分保留项核对与循环。再验真实应用及四条路径，B、C 暂未启动。详见[真实多轮对照](vue-heading-localization-20261228.md)。 |
-| 未决事项 | [PR #3](https://github.com/Salvation0410/VibeForge-backend/pull/3) 目标 dev，未合并。本轮已获项目效果优化、分析、对照及真实应用验收不限模型调用授权，仅用独立不限账本，保留原有限账本。未验真实应用。 |
+| 下一项 | **A** 已复核写后补读及四路径样本。下一步复验四次预读后未点名依赖题的交替补读与无写交验，先测同输入波动。B、C 未启动。见[写后对照](vue-postwrite-evidence-20261228.md)。 |
+| 未决事项 | [PR #3](https://github.com/Salvation0410/VibeForge-backend/pull/3) 目标 dev，未合并。本轮已获项目效果优化、分析、对照及真实应用验收不限模型调用授权，仅用独立不限账本，保留原有限账本。已完成读书清单服务层验证，浏览器未验。 |
 | 后续顺序 | 1 质量基础 → 2 工作流状态 → 3 历史回归 → 4 自动门禁 → A 降低重复读取 → B 提高首次成功率 → C 验证实际功能 |
 
 用户要求按顺序推进。每轮可以完成一项或多项，前一阶段验收有证据后再进入下一阶段。新会话先读 [仓库协作规则](../AGENTS.md) 和本页，核对实际分支、最近提交及工作区。若交接分支尚未合入目标分支，保留其依赖关系，避免从缺少本页的旧基线重新开始。按仓库规则为本轮建独立分支。
@@ -148,3 +148,4 @@
 | 2026-12-28 / `codex/ai-read-replay` / `58533ac` | A 离线回放 5 项通过 | 依赖尚未合并的治理分支，测试随 PR #3 向 dev 提交。区分可见目标、被省略目标、无写交验。 | `python scripts/quality/check.py` 通过 128 Python、85 Node、29 Java。基线 [58533ac CI](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52219556515) 成功。 | 未新增真实调用，未验证自主定位和多轮收敛。 |
 | 2026-12-28 / `codex/vue-target-localization` / `359d03a` | A 部分完成，`e46ed97` | 原双改、依赖即使点名路径也交替补读。先补失败回归，再为超限静态标题加可撤回线索。32 项精确完成 16→32，补读 84→44，写后 4→15。全轮 454 次预占，含中间异常，见[专项数据和失败记录](vue-heading-localization-20261228.md)。 | `python scripts/quality/check.py` 通过 Python 137、Node 85、Java 29。AI_SERVICE_POSTGRES_INTEGRATION=true 下 pytest 的 test_vue*、test_subgraphs、test_tool_contract 共 1209 通过。基线 PR #3 regression 成功，本轮随 PR #3 提交，远端 CI 待核实。 | 检查写后额外读，隔离 MySQL 联调，补四路径真实证据。合成 Vite 构建未覆盖浏览器或正式修复。 |
 | 2026-12-28 / `codex/vue-target-localization` / `ce59611` | A 同并发补充对照 | [专项补充](vue-heading-localization-20261228.md)复用新版和日程组，补齐基线并发 2。完成 15→32，省略补读 80→44，其中写后 1→15。新版 8 次为第二目标，7 次在预期修改完成后。累计耗时 94.93→107.81 秒。 | [ce59611 CI](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52234080139) 成功。全轮最终 553 次预占，552 份用量。两批异常单列，重启沿用账本。本次仅文档，随 PR #3 更新。 | 从 tmp/localize-a/balancedafter.py 继续。全部替换后另有 19 次读取新版，不应计为同内容重复。剩余三路径真实效果及应用联调未测。 |
+| 2026-12-28 / `codex/vue-postwrite-evidence` / `91a7355` | A 仍在进行，`c4c304d` | 上轮 7 次中 2 次同批、5 次后续。提示候选撤回。减少历史指纹计算，新增 7 项回归。真实复测 32→31，省略补读 41→46，不能宣称模型稳定改善。真实 Spring 首建两次通过，等待空闲后双改通过，修复两路各两个合成样本通过。 | [专项记录、临时设施和 707 次预占](vue-postwrite-evidence-20261228.md)。统一门禁 144+85+29 通过，含 PG 扩展回归 1216 通过。基线 [CI](https://github.com/Salvation0410/VibeForge-backend/actions/runs/52234688725) 成功，本轮随 PR #3 推送后核对。 | tmp/localize-a/scanwarm.jsonl 的 case 3 未点名失败。普通及托管修复未做真实 Spring 全链路，B、C 保持待办。 |
