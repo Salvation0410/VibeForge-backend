@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     checkpoint_pool_min_size: int = Field(default=1, ge=1, le=20)
     checkpoint_pool_max_size: int = Field(default=5, ge=1, le=50)
     # Vue 项目可能包含路由页面和组件；为构建修复保留足够的文件工具调用预算。
-    vue_max_tool_calls: int = Field(default=60, ge=1, le=60)
+    vue_max_tool_calls: int = Field(default=80, ge=1, le=80)
     max_repair_attempts: int = Field(default=3, ge=0, le=5)
     multi_agent_review_enabled: bool = False
     multi_agent_review_timeout_seconds: float = Field(default=60.0, gt=0, le=300)

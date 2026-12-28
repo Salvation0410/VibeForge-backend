@@ -211,3 +211,31 @@ async def test_read_only_existing_edit_reserves_only_available_repair(settings, 
     else:
         with pytest.raises(ValueError, match="VUE_TOOL_CALL_LIMIT_EXCEEDED"):
             await graph.ainvoke(state, config)
+
+
+@pytest.mark.parametrize("budget,expected", [(60, 24), (80, 26)])
+async def test_existing_edit_counts_branch_writes_before_reserve_handoff(settings, budget, expected):
+    # 每批先读两家分店，再分别替换。按真实写入路径计数，不能用交验信号代替完成度。
+    paths = [f"src/branches/b{i:02}.js" for i in range(1, 27)]
+
+    class BranchEdit(FakeModel):
+        async def generate(self, branch, context):
+            count = len(context["toolResults"])
+            pair = paths[count // 4 * 2 : count // 4 * 2 + 2]
+            if count % 4 == 0:
+                return ModelTurn("读取", tool_calls=[ToolCall("file_read", {"relativeFilePath": p}) for p in pair])
+            return ModelTurn("盘点", tool_calls=[ToolCall("file_modify", {
+                "relativeFilePath": p, "oldContent": "active: true", "newContent": "active: false",
+            }) for p in pair])
+
+    configured = settings.model_copy(update={"vue_max_tool_calls": budget, "max_repair_attempts": 3})
+    gateway = BuildGateway()
+    graph = build_vue_tool_subgraph(
+        make_workflow(configured, BranchEdit(), MemoryCheckpoint(), gateway),
+        EventEmitter("subgraph-test"), "42:subgraph-test", {},
+    )
+    state = {**initial(), "context": {"currentArtifact": {"exists": True}}}
+    result = await graph.ainvoke(state, {"recursion_limit": vue_recursion_limit(configured)})
+    writes = [call["arguments"]["relativeFilePath"] for call in gateway.calls if call["name"] == "file_modify"]
+    assert writes == paths[:expected]
+    assert result["tool_call_count"] == expected * 2
