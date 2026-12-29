@@ -7,7 +7,7 @@ from psycopg import AsyncConnection
 
 from ai_service.orchestration.events import EventEmitter
 from ai_service.orchestration.subgraphs.vue import vue_recursion_limit
-from conftest import FakeModel
+from conftest import ChangingSnapshotGateway, FakeModel
 from test_postgres_checkpoint_integration import postgres_url, pytestmark
 from ai_service.infrastructure.postgres_checkpoint import PostgresCheckpoint
 from test_subgraphs import request_for
@@ -58,7 +58,8 @@ async def test_postgres_reconnect_resumes_nested_vue_batch(settings, monkeypatch
     checkpoint = new_checkpoint()
     await checkpoint.start()
     model = BatchModel(reviews=[False, True] if repair else [True])
-    workflow = make_workflow(settings, model, checkpoint)
+    # 与内存恢复用例使用同一变化快照，固定快照会让复审提前命中无进展保护。
+    workflow = make_workflow(settings, model, checkpoint, gateway=ChangingSnapshotGateway())
     emitter = EventEmitter(request_id)
     try:
         monkeypatch.setattr(workflow_module, "build_vue_tool_subgraph", interrupted)
@@ -92,9 +93,13 @@ async def test_postgres_reconnect_resumes_nested_vue_batch(settings, monkeypatch
         assert sum(name == phase for name, _ in model.calls[before_calls:]) == 1
         assert rebuilt_workflow.tool_gateway.calls[:len(before_tools)] == before_tools
         prefix = f"{request_id}:vue-repair:1" if repair else f"{request_id}:vue-generate"
-        tool_ids = [call["toolCallId"] for call in rebuilt_workflow.tool_gateway.calls
-                    if call["toolCallId"].startswith(prefix)]
-        assert tool_ids == [f"{prefix}:1", f"{prefix}:2"]
+        # 写后快照共用修复前缀，但不消耗模型额度。逐项核对，避免漏掉恢复后的重复扫描。
+        calls = [(call["name"], call["toolCallId"]) for call in rebuilt_workflow.tool_gateway.calls
+                 if call["toolCallId"].startswith(prefix)]
+        expected = [("file_write", f"{prefix}:1"), ("file_write", f"{prefix}:2")]
+        if repair:
+            expected.append(("vue_source_snapshot", f"{prefix}:source-snapshot:2"))
+        assert calls == expected
         assert sum(event.type == "completed" for event in emitter.events) == 1
         await checkpoint.cleanup_graph(thread_id)
         assert checkpoint.available
