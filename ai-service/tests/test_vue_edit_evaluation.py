@@ -1,6 +1,7 @@
 """复现已有项目在预留额度处交验，隔离模型和 Spring 的不确定性。"""
 import json
 import logging
+from hashlib import sha256
 
 import pytest
 
@@ -8,14 +9,15 @@ from ai_service.api.schemas import GenerationRequest
 from ai_service.models.base import ModelTurn, ToolCall
 from ai_service.orchestration.nodes import verification
 from ai_service.orchestration.vue_edit_evaluation import unconfirmed_targets
-from ai_service.orchestration.vue_target_evaluation import capture_targets, evaluate_targets, pending_edits
+from ai_service.orchestration.vue_explicit_edit import capture_explicit_targets, resolve_explicit_edit
+from ai_service.orchestration.vue_target_evaluation import evaluate_targets, pending_edits
 from conftest import FakeModel, FakeToolGateway, MemoryCheckpoint
 from test_vue_subgraph import make_workflow
 
 
 @pytest.mark.parametrize("size, dependency, guard", [
     (26, False, False), (34, False, False), (35, False, False), (36, False, False),
-    (36, True, False), (36, True, True), (34, False, True),
+    (36, True, False), (36, True, True), (34, False, True), (45, False, True),
 ])
 async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch, size, dependency, guard):
     paths = [f"src/branches/b{i:02}.js" for i in range(1, size + 1)]
@@ -25,13 +27,29 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
     observations = []
     pending = []
 
-    async def read(path):
-        return {"content": files[path]}
+    prompt = (("先只读 src/App.vue，保持该文件不变。" if dependency else "")
+              + f"把 src/branches/b01.js 到 b{size}.js 中的「active: true」全部替换为「active: false」。无需图片。")
+    targets = ()
+    batches = []
 
-    targets = await capture_targets({path: (files[path], expected[path]) for path in paths}, read)
+    async def digests(name, arguments):
+        assert name == "vue_target_digests"
+        batches.append(arguments["paths"])
+        evidence = []
+        for path in arguments["paths"]:
+            content = files[path]
+            item = {"path": path, "sha256": sha256(content.encode()).hexdigest()}
+            if edit := arguments.get("replacement"):
+                projected = content.replace(edit["before"], edit["after"])
+                item["expectedSha256"] = sha256(projected.encode()).hexdigest()
+            evidence.append(item)
+        return {"files": evidence}
+
+    async def batch(names):
+        return await digests("vue_target_digests", {"paths": names})
 
     if guard:
-        # 仅实验夹具知道精确目标。独立记录审查 PASS，再让未完成项沿普通修复路径处理。
+        # 仅在隔离回放内接入核验，原审查 PASS 后再让未完成项沿普通修复路径处理。
         diagnostics = verification._with_diagnostics
 
         def check_after_review(state, stage, update, passed, *args, **kwargs):
@@ -46,8 +64,10 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
     class SequentialModel(FakeModel):
         async def repair(self, artifact, context):
             assert "repairWork" not in context
-            pending = context["qualityReview"]["repairFeedback"].split(", ")
-            assert pending == paths[34:]
+            remaining = context["qualityReview"]["repairFeedback"].split(", ")
+            assert remaining == [p for p in paths if files[p] != expected[p]]
+            # 每轮只补两家，验证三次修复仍有遗漏时不能发出成功终态。
+            pending = remaining[:2]
             if context["toolResults"][-1]["tool"] == "file_modify":
                 return ModelTurn("补读", tool_calls=[
                     ToolCall("file_read", {"relativeFilePath": path}) for path in pending
@@ -63,7 +83,8 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
             observations.append((len(history), unconfirmed_targets(expected, history, json.loads(artifact))))
             passed = await super().review(artifact, context)
             if guard and passed:
-                pending[:] = pending_edits(await evaluate_targets(targets, json.loads(artifact), read))
+                assert targets
+                pending[:] = pending_edits(await evaluate_targets(targets, json.loads(artifact), batch=batch))
             return passed
 
         async def generate(self, branch, context):
@@ -83,7 +104,13 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
 
     class Gateway(FakeToolGateway):
         async def invoke(self, name, arguments, **kwargs):
+            nonlocal targets
             result = await super().invoke(name, arguments, **kwargs)
+            if guard and name == "artifact_context":
+                # 原文与真实上下文返回时确定基线，不使用下方独立验收用的 expected。
+                edit = resolve_explicit_edit(prompt, result)
+                assert edit is not None and not targets
+                targets = await capture_explicit_targets(edit, digests)
             if name == "file_read":
                 return {"ok": True, "content": files.get(arguments["relativeFilePath"], "<template/>")}
             if name == "file_modify":
@@ -100,17 +127,26 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
 
     caplog.set_level(logging.INFO)
     cfg = settings.model_copy(update={"vue_max_tool_calls": 80, "max_repair_attempts": 3})
-    gateway = Gateway(artifact_context={"exists": True})
-    model = SequentialModel(reviews=[True, True])
+    gateway = Gateway(artifact_context={"exists": True, "codeGenType": "VUE_PROJECT",
+                                        "entries": ["src/App.vue", *paths], "truncated": False})
+    model = SequentialModel(reviews=[True] * 4)
     events = await make_workflow(cfg, model, MemoryCheckpoint(), gateway).run(GenerationRequest(
         appId="42", requestId="inventory", codeGenType="VUE_PROJECT",
-        prompt=f"把 src/branches/b01.js 到 b{size}.js 每个模块里的 active: true 改为 active: false，无需图片。",
+        prompt=prompt,
     ))
     # 只固定首次交验时的证据，不要求未来的工作流继续误报成功。
     assert observations[0] == (min(68, size * 2) + int(dependency), paths[34:])
     assert events[-1].type in {"completed", "failed"}
     assert ("reason=NEXT_REPAIR_RESERVE" in caplog.text) == (size >= 34)
+    if guard and size == 45:
+        assert [len(missing) for _, missing in observations] == [11, 9, 7, 5]
+        assert batches == [paths] + [paths[24:]] * 4
+        assert events[-1].type == "failed"
+        assert events[-1].error.code == "QUALITY_REVIEW_FAILED"
+        assert all(event.type != "completed" for event in events)
+        return
     if guard and size > 34:
+        assert batches == [paths, paths[24:], paths[24:]]
         assert observations[1] == (73, [])
         assert events[-1].type == "completed"
         assert events[-1].data["repairCount"] == 1
