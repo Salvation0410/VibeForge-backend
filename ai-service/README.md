@@ -93,6 +93,8 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | `AI_SERVICE_GENERATION_MAX_TOKENS` | `40960` | HTML/MULTI_FILE/VUE_PROJECT 生成与修复输出额度，含静态文本流 |
 | `AI_SERVICE_MODEL_CONTEXT_WINDOW_TOKENS` | `65536` | 上下文窗口，需匹配供应商能力 |
 | `AI_SERVICE_INPUT_REVIEW_ENABLED` | `true` | 输入语义审核 |
+| `AI_SERVICE_INPUT_REVIEW_TIMEOUT_SECONDS` | `15` | 每次语义审核的本地等待上限（秒） |
+| `AI_SERVICE_INPUT_REVIEW_MAX_RETRIES` | `1` | 语义审核不可用时的额外尝试次数，拒绝和澄清不重试 |
 | `AI_SERVICE_PROMPT_REWRITE_ENABLED` | `true` | 辅助整理需求，保留原始输入 |
 | `AI_SERVICE_FRONTEND_SKILLS_ENABLED` | `true` | 内置前端生成规则 |
 | `AI_SERVICE_MAX_REPAIR_ATTEMPTS` | `3` | 最大自动修复次数 |
@@ -121,6 +123,8 @@ Invoke-RestMethod http://localhost:8000/health/ready
 正式逐项修复的计划拒绝保持原公开错误码及每阶段两次共享格式纠偏。内部新增16种固定计划拒绝原因，并为连续纯读后须写入单列 `WRITE_REQUIRED_AFTER_READS`；每次拒绝只记录原因、布尔状态和有界计数，不保存路径、工具参数、源码或Reviewer正文。终止时可在既有repair/ERROR历史中保存严格白名单的 `planRejection`，沿原双重投影、36项及TTL，不增加数据库schema。最后拒绝现场保留在Vue子图私有进度，接受响应即清除、新阶段重置、恢复保留，不传模型或公共事件；最终失败现场直接随受控异常保存，避免失败节点未返回时丢失。观察/保存故障不替换原业务错误，取消传播；旧记录不补造原因，因此不能据新分类还原历史两次PLAN_INVALID的具体分支。
 
 “未成功写入就切换活动工作集”使用定向固定反馈：下一轮省略repairPlan和completedIssueIndex，在repairWork.activePlan.files内继续必要读取及最小有效写入。活动计划持续生效，普通后续轮次无需重报；不得用无效写入换取换集资格。TOOL_OUTSIDE_WORKSET也使用定向固定反馈：仅按已接受活动工作集的成功写入状态选择文本，明确allowedFiles是建计划候选清单、工具只能操作activePlan.files。写前沿用原计划完成必要读写；写后可按原协议单独声明当前项待验证，或显式为同一问题换集且同批工具须匹配新计划。被拒响应中的新计划不能重置判断依据，反馈不回显路径、参数或源码。其他拒绝沿原通用反馈，计划比较和全部门禁不变，仍只共享两次格式纠偏；提示不保证真实模型收敛。
+
+输入语义审核日志按本地尝试记录 `attempt` 和 `elapsed_ms`。失败时 `DEADLINE` 表示本层计时器到期，`UPSTREAM_TIMEOUT` 表示本层到期前捕获 TimeoutError，`INVALID_RESULT` 表示 Pydantic 校验失败，其他异常（含 SDK 包装错误）归入 `CALL_ERROR`。日志不包含审核原文或异常正文。耗时覆盖整个调用及结果校验，无法单独推算模型执行时间。一次尝试可能包含 SDK 内部重试。
 
 正式 Vue 单审查可独立设置 `AI_SERVICE_VUE_REVIEW_MAX_TOKENS`，与同候选格式纠偏共用。默认窗口下预留 8192 或 16384 时，扣除协议后可供输入预算检查的空间分别为 53248、45056。推理也可能耗尽输出额度。截断仍报错，输入超限在发送前拒绝。删除该覆盖并重启服务可恢复继承普通额度。首建的 `AI_SERVICE_VUE_INITIAL_RESPONSE_FORMAT` 与审查格式分别生效，供应商须支持对应模式，回退首建可显式设为 `text` 后重启。
 

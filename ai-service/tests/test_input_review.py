@@ -161,3 +161,34 @@ async def test_adapter_rejects_incomplete_or_tool_responses(settings, content, f
     adapter._client = Client()
     with pytest.raises(ValueError):
         await adapter.review_input({"prompt": "咖啡店网站"})
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,category", [
+    (TimeoutError("private"), "UPSTREAM_TIMEOUT"),
+    (RuntimeError("private"), "CALL_ERROR"),
+    (None, "INVALID_RESULT"),
+])
+async def test_review_diagnostics_preserve_retry_and_privacy(settings, caplog, error, category):
+    model = ReviewModel(error=error, result={"decision": "private"})
+    with pytest.raises(InputReviewError, match="INPUT_REVIEW_UNAVAILABLE"):
+        await InputReviewer(model, settings).review("private", request_id="probe")
+    assert caplog.text.count(f"failure={category} elapsed_ms=") == 2
+    assert "private" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_review_retry_success_timed(settings, caplog):
+    class RetryModel(ReviewModel):
+        async def review_input(self, context):
+            if not self.contexts:
+                self.contexts.append(context)
+                await asyncio.Event().wait()
+            return self.result
+
+    settings.input_review_timeout_seconds = 0.01
+    with caplog.at_level("INFO", logger="ai_service.orchestration.input_review"):
+        result = await InputReviewer(RetryModel(), settings).review("private", request_id="probe")
+    assert result.decision == "ALLOW"
+    assert "attempt=1 failure=DEADLINE elapsed_ms=" in caplog.text
+    assert "attempt=2 elapsed_ms=" in caplog.text
+    assert "private" not in caplog.text
