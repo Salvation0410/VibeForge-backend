@@ -329,3 +329,57 @@ async def test_cancel_at_initial_reserve_boundary_does_not_start_verification(se
     assert events[-1].error.code == "cancelled"
     assert not any(call["name"] == "project_build" for call in gateway.calls)
     assert all(event.type != "completed" for event in events)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_optional_initial_history_guard_requires_twelve_full_repeats(settings, enabled, caplog):
+    import logging
+    from conftest import MemoryCheckpoint
+    from test_subgraphs import request_for
+    from test_vue_subgraph import make_workflow
+
+    model, gateway = OmittedReadingModel(), CompleteGateway()
+    settings = settings.model_copy(update={"vue_initial_history_guard": enabled, "vue_max_tool_calls": 60})
+    with caplog.at_level(logging.INFO):
+        events = await make_workflow(settings, model, MemoryCheckpoint(), gateway).run(request_for("VUE_PROJECT"))
+    # 两次写入、三次新读、十二次历史重复，触线后仍执行同批第二次读取。
+    assert sum(call["name"] == "file_read" for call in gateway.calls) == (16 if enabled else 46)
+    assert ("reason=INITIAL_HISTORY_READ_LIMIT" in caplog.text) is enabled
+    assert events[-1].type == "completed"
+    assert any(call["name"] == "project_build" for call in gateway.calls)
+    assert any(name == "review" for name, _ in model.calls)
+
+
+@pytest.mark.parametrize("case", [
+    "ready", "eleven", "changed", "truncated", "write", "phase", "pending", "mixed", "last", "image", "partial",
+])
+def test_initial_history_guard_only_after_complete_eligible_batch(case):
+    from ai_service.orchestration.vue_initial_handoff import initial_history_ready
+
+    s = state()
+    loop = s["vue_loop"]
+    loop["call_id_prefix"] = "initial"
+    history = [{**read(), "toolCallId": f"initial:{i}"} for i in range(13)]
+    s["vue_tool_results"] = history
+    if case == "eleven":
+        history.pop()
+    if case == "changed":
+        history[-1]["result"]["content"] = "new"
+    if case == "truncated":
+        history[-1]["result"]["truncated"] = True
+    if case == "write":
+        history[-2]["tool"] = "file_modify"
+    if case == "phase":
+        history[0]["toolCallId"] = "other:0"
+    if case == "pending":
+        loop["file_plan"].append("src/Other.vue")
+    if case == "mixed":
+        loop["pending_tools"].append({"name": "file_write"})
+        loop["tool_cursor"] = 2
+    if case == "last":
+        s["repair_count"] = 3
+    if case == "image":
+        loop["image_used"] = False
+    if case == "partial":
+        loop["tool_cursor"] = 0
+    assert initial_history_ready(s, max_repairs=3) is (case == "ready")

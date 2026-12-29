@@ -100,6 +100,7 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | `AI_SERVICE_VUE_EXPLICIT_EDIT_ENABLED` | `true` | 已有 Vue 严格中文逐文件替换，在审查通过后独立核验 |
 | `AI_SERVICE_VUE_MODIFY_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式已有 Vue 普通修改生成 |
 | `AI_SERVICE_VUE_INITIAL_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式 Vue 首建的规划及写文件阶段 |
+| `AI_SERVICE_VUE_INITIAL_HISTORY_GUARD` | `false` | 仅正式 Vue 首建。在本阶段计划已确认写齐、配图就绪且还有修复机会时，连续 12 次同路径同全文历史重读可在完整纯读批次末交回原构建和审查。含省略补读，可能提前结束必要核对。新信息、写入和不完整读取打断计数，工具照常扣减，原可见重读和额度预留优先。关闭可恢复原策略 |
 | `AI_SERVICE_MULTI_AGENT_REVIEW_ENABLED` | `false` | Vue 多角色审查 |
 | `AI_SERVICE_CHECKPOINT_ENABLED` | `true` | 工作流状态持久化 |
 | `AI_SERVICE_CHECKPOINT_REQUIRED` | `false` | checkpoint 不可用时是否阻止执行 |

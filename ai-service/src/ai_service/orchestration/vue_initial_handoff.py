@@ -51,6 +51,19 @@ def initial_handoff_ready(state, *, max_repairs):
             and loop.get("initial_visible_repeats", 0) >= 4)
 
 
+def initial_history_ready(state, *, max_repairs):
+    """可选的首建循环保护。历史全文重复不证明模型仍能看到它，交验后仍要构建和审查。"""
+    from ai_service.orchestration.vue_read_stall import read_repetition_stats
+
+    loop = state["vue_loop"]
+    if not _initial_batch_ready(state, max_repairs=max_repairs):
+        return False
+    if not all(call.get("name") == "file_read" for call in loop["pending_tools"]):
+        return False
+    # 复用当前阶段的完整审计记录，写入、未知结果或新版本都会打断连续计数。
+    return read_repetition_stats(state["vue_tool_results"], loop["call_id_prefix"])["consecutive"] >= 12
+
+
 def initial_reserve_ready(state, *, max_tools, max_repairs):
     """已写完才为下一次正式修复留工具；允许写入批次触发，但没有余额时不走预留。"""
     tool_count = state.get("tool_call_count")
