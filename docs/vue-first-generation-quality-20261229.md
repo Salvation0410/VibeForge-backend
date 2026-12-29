@@ -26,4 +26,38 @@
 
 ## 自动回归
 
-Windows TEMP、TMP 取 Resolve-Path tmp/phaseA/quality-temp，JDK 21。重新执行 python scripts/quality/check.py，锁文件、Ruff、Pyright 通过，Python 161 通过，Node 85 通过，Java 29 通过。真实 PostgreSQL 开关开启，开发库配合 conftest 三项离线占位；按 A 同范围在核心环境执行 python -m pytest，展开 test_vue*.py、test_postgres*integration.py、test_spring_tools*.py、test_workflow*.py，另含 test_gateway_and_config.py、test_openai_compatible.py、test_repair_progress.py、test_subgraphs.py、test_tool_contract.py，1563 通过，2 条依赖警告。独立组验收进行中。
+Windows TEMP、TMP 取 Resolve-Path tmp/phaseA/quality-temp，JDK 21。重新执行 python scripts/quality/check.py，锁文件、Ruff、Pyright 通过，Python 161 通过，Node 85 通过，Java 29 通过。真实 PostgreSQL 开关开启，开发库配合 conftest 三项离线占位；按 A 同范围在核心环境执行 python -m pytest，展开 test_vue*.py、test_postgres*integration.py、test_spring_tools*.py、test_workflow*.py，另含 test_gateway_and_config.py、test_openai_compatible.py、test_repair_progress.py、test_subgraphs.py、test_tool_contract.py，1563 通过，2 条依赖警告。独立组结果见下节。
+
+## B4 独立验收与结论
+
+实现冻结后用 5 个未参与调参的新题，双格式分别新建 5 个工程。按每种格式第一次启动计入全部失败。下表首审成功以全部启动为分母，单列到达审查的比例。实际完成要求终态成功、逐文件核对与两种宽度 Chrome 操作均通过。原始评估没有预设推广阈值。
+
+| 组 | 启动 | 规划写齐 | 首建通过 | 首审通过 | 通过/到达审查 | 无正式修复成功 | 最终实际完成 | 工具/读/同内容重读 | 预占 | 已知输入/输出 Token | 累计秒 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 开发 text | 5 | 4 | 2 (40%) | 2 (40%) | 2/2 | 2 (40%) | 2 (40%) | 47/1/0 | 56 | 309794/62669 | 401.76 |
+| 开发 JSON 同题有效组 | 5 | 5 | 5 (100%) | 3 (60%) | 3/5 | 3 (60%) | 3 (60%) | 60/12/0 | 57 | 358565/77535 | 459.48 |
+| 独立 text | 5 | 2 | 0 (0%) | 0 (0%) | 未到达 | 0 (0%) | 0 (0%) | 42/2/0 | 52 | 250159/51373 | 1274.46 |
+| 独立 JSON | 5 | 4 | 4 (80%) | 4 (80%) | 4/4 | 4 (80%) | 4 (80%) | 104/66/49 | 76 | 648118/48624 | 1418.08 |
+
+独立题各行按 text / json_object 列出。标签为题名、格式和下列后缀，前缀 run-。文件列为实际写入数/规划数。
+
+| 独立题 | text | json_object | 双宽度实操与源码依据 |
+|---|---|---|---|
+| booking | 76c52fb1f1 格式失败 7/8，缺 App.vue | f697299351 成功 8/8 | submit/cancel 交给父页，拒绝空名、预约后禁选已占厅、订满、取消重订，余量 2/1/0/1/0 |
+| kit | a081724fbf 格式失败 6/8 | 9e97f5a1b6 成功 8/8 | pricing.js 单价 120/40，子组件 update:quantity，最低 0，合计 120/160/满 200 实付 180，减一回 160，重置 0 |
+| museum | c4ee641e23 格式失败 11/11 | 3f56cfbd70 成功 11/11 | RouterView 哈希导航，常设/临展排除另一展，分别展开核对北馆与南馆并关闭，恢复全部、返回首页 |
+| metric | 897c765aac 格式失败 10/10 | 4a8c42ea08 输入审核不可用，无规划 | 预占 2 次，末状态 cancelled，未生成，不能归因为首建格式；下述补测单列 |
+| library | fdb62efcc4 格式失败 6/11 | 55e0091449 成功 11/11 | books.js 六条评分逐项对应，筛选栏命名 v-model，跨页两次收藏、搜索回首页、切换评分排序、取消到 0 |
+
+- 独立 text 五题均为 VUE_MODEL_INVALID_OUTPUT，原始回复含空正文、说明前缀等。未进入构建不能记为编译失败。新题 JSON 首建、无修复和实际完成均比同题 text 高 80 个百分点。对比开发 text 的 40%，独立 JSON 为 80%，题目不同，仅作描述。未观察到明确的依赖、导出、Props、Emits 或 v-model 阻断。构建和实际操作只覆盖列出的路径。
+- 补测 supp-metric-json_object-b76fdf2eb2 独立新工程写齐 10/10。数据模块两组分钟序列与题设一致，v-model 联动总额、日均、三柱，Chrome 验证全员 130/43.3、小林 60/20.0、小夏 70/23.3，逐日数值及恢复均正确。首建通过，首审 8192 推理 Token 用尽，空正文 length，QUALITY_REVIEW_INCOMPLETE。14 工具含 4 读，预占 13，已知输入 72672、输出 21404，370.94 秒。没有替代原失败或计入独立成功。
+- 23 次启动全部未进入正式修复，0/1/2/3 轮分布为 23/0/0/0，耗尽 0。9 次成功，8 次格式失败、3 次审查截断、2 次账本不可用、1 次输入审核不可用。无自然拒绝、复审或修复收益证据。官网生成阶段两次 file_modify 同批修正锚点跳转，随后格式失败，没有正式修复。开发组与独立组加补测共 20 个有源码的项目、180 个文件，逐文件回读全部一致；最长 Vue 文件 6591 字符，未覆盖大于快照上限的超长组件。12 个有构建的工程共 24 次宽度验收通过，其中 3 个终态失败。没有给无 dist 工程虚构浏览器结果。
+- 全部账本共预占 256 次，243 份回调有用量，共输入 1641034、输出 261760，合计 1902794 Token。独立 text、独立 JSON、补测分别有 6、5、2 次预占缺少用量，未知部分不按免费处理。主图耗时累加 3928.67 秒，包含重叠时段。实付费用和精确计费请求数未知。模型工具合计 267 次，不含快照、构建或验收回读。
+- 主要成本反例 museum JSON 单题用 41 次预占、445580 输入、15121 输出、518.06 秒。11 写、58 读，9 个不同路径，同路径同全文再次出现 49 次。日志 repeated_read_count=48，因写 App.vue/main.js 前读过样式，非读会清空连续历史；另有 omitted_reread_count=49、visible_repeat_count=0。第 69 个工具后按 INITIAL_NEXT_REPAIR_RESERVE 交验，余额 11。不能把补读全算无效或断言已解决。未借此重开 A 或更改读阈值。
+- 对照说明当前供应商可通过首建 JSON 格式减少格式终止，但令牌和工具消耗提高，辅助重写、审查输出长度、供应商兼容性和业务漏检仍有风险。保留生产默认 text。各题各格式仅一次，不能外推总体概率。独立题今后仅作回归。C 尚未启动，建议先按总交接固化 R15。阶段 B 未加入浏览器门禁、回滚或生产续跑。
+
+### 额外验证与复核
+
+全量 uv run --frozen pytest -q 首跑 3994 通过、11 跳过、2 失败。客服禁用导入子进程超过 20 秒，原因未确认；RAG 输出边界夹具位于仓库 tmp 内，safe_output 按设计接受，未满足测试要求的外部路径前提。保持 TEMP/TMP 原设置，pytest --basetemp 指向 ai-service/.pytest_cache 下唯一新目录，单独复测 test_customer_service_health.py 的 test_disabled_app_does_not_import_customer_service_runtime_modules 和 test_rag_evaluation_workflow.py 的 test_output_cannot_escape_ignored_directory，2 通过，2 条依赖警告。未改断言、超时及路径保护，不声称全量首跑通过。
+
+本机 tmp/phaseB 下 metrics.py 读取结束后的账本和事件，默认把 supp 合入 JSON 汇总，上表已单独拆出；audit.log 保存每工程核对数。chrome.cjs 和 actions.cjs 是本批具体 DOM 的操作夹具，不能无条件用于另一批生成物。初版 devchrome.log 的错误断言以 dev2.log 复测为准。各次验收原始记录留在本机，不提交工程、原始模型正文或私人环境。
