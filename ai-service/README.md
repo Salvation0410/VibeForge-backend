@@ -96,6 +96,8 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | `AI_SERVICE_INPUT_REVIEW_TIMEOUT_SECONDS` | `15` | 每次语义审核的本地等待上限（秒） |
 | `AI_SERVICE_INPUT_REVIEW_MAX_RETRIES` | `1` | 语义审核不可用时的额外尝试次数，拒绝和澄清不重试 |
 | `AI_SERVICE_PROMPT_REWRITE_ENABLED` | `true` | 辅助整理需求，保留原始输入 |
+| `AI_SERVICE_PROMPT_REWRITE_MAX_TOKENS` | `1500` | 三类需求整理共用，范围 128–4096。部分模型推理与正文共享额度 |
+| `AI_SERVICE_VUE_INITIAL_REWRITE_THINKING` | `default` | 默认不发扩展。仅确认供应商兼容后可选 `disabled`，只对 Vue create 需求整理发送 `thinking.type=disabled`。供应商可能忽略或拒绝，调用失败沿原降级且不重发。保留原文引用校验、15 秒默认超时和硬预算，不影响输入审核、生成、修复、审查及其他类型 |
 | `AI_SERVICE_FRONTEND_SKILLS_ENABLED` | `true` | 内置前端生成规则 |
 | `AI_SERVICE_MAX_REPAIR_ATTEMPTS` | `3` | 最大自动修复次数 |
 | `AI_SERVICE_VUE_MAX_TOOL_CALLS` | `80` | Vue 生成与修复共用，范围 1–120，已有环境显式配置优先 |

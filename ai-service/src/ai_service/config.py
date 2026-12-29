@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     preparation_diagnostics_enabled: bool = True
     prompt_rewrite_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     prompt_rewrite_max_tokens: int = Field(default=1500, ge=128, le=4096)
+    # 仅兼容该扩展的供应商可显式关闭首建摘要推理，默认不发送额外参数。
+    vue_initial_rewrite_thinking: Literal["default", "disabled"] = "default"
     prompt_rewrite_max_bytes: int = Field(default=8192, ge=256, le=16384)
 
     # 审核默认开启；故障不能静默跳过。字节上界用于保守预算检查，非供应商精确 token 数。

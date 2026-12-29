@@ -229,10 +229,14 @@ class OpenAICompatibleModel:
         client = self._client.model_copy(update={
             "root_async_client": root, "async_client": root.chat.completions, "max_retries": 0,
         })
+        # 只在本次摘要调用绑定供应商扩展，避免污染共享客户端及后续生成、审查。
+        options: dict[str, Any] = {"max_tokens": self._settings.prompt_rewrite_max_tokens, "temperature": 0}
+        if (self._settings.vue_initial_rewrite_thinking == "disabled"
+                and context.get("codeGenType") == "VUE_PROJECT" and context.get("mode") == "create"):
+            options["extra_body"] = {"thinking": {"type": "disabled"}}
         with tracing_context(enabled=False):
             try:
-                response = await client.bind(max_tokens=self._settings.prompt_rewrite_max_tokens,
-                                             temperature=0).ainvoke(messages)
+                response = await client.bind(**options).ainvoke(messages)
             except APITimeoutError:
                 # SDK 将 HTTP 超时封装为独立异常类型，需显式归类且不保留请求或异常正文。
                 raise PreparationFailure("TIMEOUT") from None
