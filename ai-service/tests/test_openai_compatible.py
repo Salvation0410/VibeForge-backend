@@ -34,6 +34,7 @@ class CapturingClient:
 
     async def ainvoke(self, messages, **options):
         self.messages = messages
+        self.options = options
         return SimpleNamespace(
             content=self.response_content,
             response_metadata={},
@@ -46,6 +47,22 @@ def model_with_response(response_content: str) -> OpenAICompatibleModel:
     model._client = CapturingClient(response_content)
     model._customer_service_prompt_max_bytes = 16_384
     return model
+
+
+@pytest.mark.parametrize("mode,exists,formal,expected", [
+    ("text", True, True, False), ("json_object", True, True, True),
+    ("json_object", False, True, False), ("json_object", True, False, False),
+])
+async def test_modify_response_format_is_scoped_and_still_checks_local_schema(settings, mode, exists, formal, expected):
+    model = model_with_response('{"toolCalls":"无效"}')
+    model._settings = settings.model_copy(update={"vue_modify_response_format": mode})
+    context = {"prompt": "改字", "currentArtifact": {"exists": exists},
+               "vueGeneration": {"phase": "modify_files", "maxToolCallsPerTurn": 2}}
+    if formal:
+        context["_modifyLatestBatchSize"] = 0
+    turn = await model.generate("VUE_PROJECT", context)
+    assert model._client.options.get("response_format") == ({"type": "json_object"} if expected else None)
+    assert turn.vue_output_invalid and not turn.tool_calls
 
 
 @pytest.mark.asyncio

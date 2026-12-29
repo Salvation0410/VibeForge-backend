@@ -1,4 +1,4 @@
-"""隔离实验使用的精确文件目标，不能从工具历史或模型答复生成清单。"""
+"""精确文件目标核验，不能从工具历史或模型答复生成清单。"""
 
 import re
 from collections import Counter
@@ -116,7 +116,7 @@ async def evaluate_targets(
 
 
 def pending_edits(verdicts: Mapping[str, str]) -> list[str]:
-    """只允许确实保持旧值的目标进入实验补改，不为缺证或意外变化猜测修复。"""
+    """只允许确实保持旧值的目标进入补改，不为缺证或意外变化猜测修复。"""
     if set(verdicts.values()) - {"met", "already_met", "unchanged"}:
         raise ValueError("目标未能核验或存在非预期变化")
     return [path for path, verdict in verdicts.items() if verdict == "unchanged"]
@@ -125,7 +125,7 @@ def pending_edits(verdicts: Mapping[str, str]) -> list[str]:
 def completion_diagnostic(
     reviewer_passed: bool, targets: tuple[Target, ...], verdicts: Mapping[str, str],
 ) -> str:
-    """实验旁路只输出固定原因。审查拒绝时不复用上一候选的核验结果。"""
+    """只输出固定原因。审查拒绝时不复用上一候选的核验结果。"""
     if not reviewer_passed:
         return "REVIEW_REJECTED"
     if not targets or len(targets) != len(verdicts) or {t.path for t in targets} != verdicts.keys():

@@ -7,6 +7,7 @@ class WorkflowState(TypedDict, total=False):
     app_id: str
     request_id: str
     thread_id: str
+    explicit_targets: list[dict[str, str]]
     prompt: str
     code_gen_type: str
     conversation: list[dict[str, Any]]

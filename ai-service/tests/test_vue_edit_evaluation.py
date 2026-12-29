@@ -162,7 +162,9 @@ async def replay(settings, caplog, monkeypatch, size, dependency, guard,
             return result
 
     caplog.set_level(logging.INFO)
-    cfg = settings.model_copy(update={"vue_max_tool_calls": 80, "max_repair_attempts": 3})
+    # 保留历史对照，避免与正式入口的核验叠加。
+    cfg = settings.model_copy(update={"vue_max_tool_calls": 80, "max_repair_attempts": 3,
+                                      "vue_explicit_edit_enabled": False})
     gateway = Gateway(artifact_context={"exists": True, "codeGenType": "VUE_PROJECT",
                                         "entries": ["src/App.vue", *paths], "truncated": False})
     model = SequentialModel(reviews=[True] * 4)

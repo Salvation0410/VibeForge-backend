@@ -1,4 +1,4 @@
-"""隔离实验：仅接受完整匹配的中文逐文件字面替换请求，不猜测业务语义。"""
+"""仅接受完整匹配的中文逐文件字面替换请求，不猜测业务语义。"""
 
 import re
 from collections.abc import Awaitable, Callable

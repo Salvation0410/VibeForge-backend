@@ -37,6 +37,7 @@ class StaticGenerationState(GenerationInput, StaticGenerationOutput):
 class VerificationInput(GenerationInput, StaticGenerationOutput, total=False):
     """验证从新候选开始，不接收上一阶段的校验结论。"""
 
+    explicit_targets: list[dict[str, str]]
     prompt: str
 
 
@@ -57,6 +58,8 @@ class VerificationState(VerificationInput, VerificationOutput, total=False):
     candidate_fingerprints: list[str]
     # 仅留在验证子图，摘要经白名单投影；不进入父图或修复模型输入。
     review_diagnostics: dict[str, Any]
+    # 当前候选保持旧值的明确目标，只将本轮反馈覆盖的路径交给修复调度。
+    pending_targets: list[str]
     # 逐轮固定字段历史仅留验证子图，避免进入修复模型或父状态。
     verification_history: list[dict[str, Any]]
     repair_issues: list[dict[str, str]]
@@ -71,6 +74,8 @@ class RepairInput(GenerationInput, total=False):
     validation: dict[str, Any]
     build: dict[str, Any]
     repair_feedback: str
+    # 只标记明确替换核验失败的修复，不解析模型返回的自由文本。
+    pending_targets: list[str]
     # 私有诊断仅供异常摘要续写，禁止加入模型上下文或修复输出。
     verification_history: list[dict[str, Any]]
     # 严格Reviewer或可信构建问题与当前网关快照路径，仅供修复组织，不回传父图。
