@@ -7,10 +7,11 @@ import pytest
 
 from ai_service.api.schemas import GenerationRequest
 from ai_service.models.base import ModelTurn, ToolCall
+from ai_service.orchestration import vue_tool_loop
 from ai_service.orchestration.nodes import verification
 from ai_service.orchestration.vue_edit_evaluation import unconfirmed_targets
 from ai_service.orchestration.vue_explicit_edit import capture_explicit_targets, resolve_explicit_edit
-from ai_service.orchestration.vue_target_evaluation import evaluate_targets, pending_edits
+from ai_service.orchestration.vue_target_evaluation import completion_diagnostic, evaluate_targets, pending_edits
 from conftest import FakeModel, FakeToolGateway, MemoryCheckpoint
 from test_vue_subgraph import make_workflow
 
@@ -20,6 +21,23 @@ from test_vue_subgraph import make_workflow
     (36, True, False), (36, True, True), (34, False, True), (45, False, True),
 ])
 async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch, size, dependency, guard):
+    await replay(settings, caplog, monkeypatch, size, dependency, guard)
+
+
+@pytest.mark.parametrize("reserve, extra_reads, checkpoints", [
+    (12, 0, [(68, 10), (70, 8), (72, 6), (76, 2)]),
+    (4, 0, [(68, 10), (74, 4), (76, 2), (78, 0)]),
+    (12, 4, [(68, 10), (72, 8), (76, 6), (78, 4)]),
+    (4, 4, [(68, 10), (76, 6), (78, 4), (80, 2)]),
+])
+async def test_repair_reserve_with_fixed_first_candidate(settings, caplog, monkeypatch,
+                                                         reserve, extra_reads, checkpoints):
+    # 固定首轮 30 读 38 写。两组分别模拟直接补写和前四家先补读，均不扩大总预算。
+    await replay(settings, caplog, monkeypatch, 48, False, True, reserve, extra_reads, checkpoints)
+
+
+async def replay(settings, caplog, monkeypatch, size, dependency, guard,
+                 reserve=None, extra_reads=0, checkpoints=None):
     paths = [f"src/branches/b{i:02}.js" for i in range(1, size + 1)]
     files = dict.fromkeys(paths, "active: true")
 
@@ -56,7 +74,8 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
             outcome = diagnostics(state, stage, update, passed, *args, **kwargs)
             if stage == "quality_review" and passed:
                 if pending:
-                    return {**outcome, "quality_passed": False, "repair_feedback": ", ".join(pending)}
+                    feedback = pending[:6] if reserve else pending
+                    return {**outcome, "quality_passed": False, "repair_feedback": ", ".join(feedback)}
             return outcome
 
         monkeypatch.setattr(verification, "_with_diagnostics", check_after_review)
@@ -65,10 +84,16 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
         async def repair(self, artifact, context):
             assert "repairWork" not in context
             remaining = context["qualityReview"]["repairFeedback"].split(", ")
-            assert remaining == [p for p in paths if files[p] != expected[p]]
-            # 每轮只补两家，验证三次修复仍有遗漏时不能发出成功终态。
+            if reserve:
+                # 反馈在本阶段内保持不变，列出的六家完成后主动交验。
+                remaining = [p for p in remaining if files[p] != expected[p]]
+                if not remaining:
+                    return ModelTurn("完成")
+            else:
+                assert remaining == [p for p in paths if files[p] != expected[p]]
             pending = remaining[:2]
-            if context["toolResults"][-1]["tool"] == "file_modify":
+            needs_read = not reserve or pending[0] in paths[38:38 + extra_reads]
+            if needs_read and context["toolResults"][-1]["tool"] == "file_modify":
                 return ModelTurn("补读", tool_calls=[
                     ToolCall("file_read", {"relativeFilePath": path}) for path in pending
                 ])
@@ -84,7 +109,13 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
             passed = await super().review(artifact, context)
             if guard and passed:
                 assert targets
-                pending[:] = pending_edits(await evaluate_targets(targets, json.loads(artifact), batch=batch))
+                verdicts = await evaluate_targets(targets, json.loads(artifact), batch=batch)
+                pending[:] = pending_edits(verdicts)
+                assert completion_diagnostic(passed, targets, verdicts) == (
+                    "TARGET_INCOMPLETE" if pending else "TARGET_COMPLETE"
+                )
+                if reserve and len(observations) == 1:
+                    monkeypatch.setattr(vue_tool_loop, "NEXT_REPAIR_TOOL_RESERVE", reserve)
             return passed
 
         async def generate(self, branch, context):
@@ -93,6 +124,11 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
             if dependency and not count:
                 return ModelTurn("核对依赖", tool_calls=[ToolCall("file_read", {"relativeFilePath": "src/App.vue"})])
             count -= int(dependency)
+            if reserve and count >= 60:
+                return ModelTurn("批量修改", tool_calls=[
+                    ToolCall("file_modify", {"relativeFilePath": p, "oldContent": "active: true",
+                                             "newContent": "active: false"}) for p in paths[count - 30:count - 28]
+                ])
             if count == 2 * size:
                 return ModelTurn("完成")
             path = paths[count // 2]
@@ -134,6 +170,16 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
         appId="42", requestId="inventory", codeGenType="VUE_PROJECT",
         prompt=prompt,
     ))
+    if reserve:
+        assert [(count, len(missing)) for count, missing in observations] == checkpoints
+        assert sum(c["name"] == "project_build" for c in gateway.calls) == len(checkpoints)
+        assert sum(files[p] != expected[p] for p in paths) == checkpoints[-1][1]
+        if files == expected:
+            assert events[-1].type == "completed"
+        else:
+            assert not any(event.type == "completed" for event in events)
+            assert events[-1].error.code == "QUALITY_REVIEW_FAILED"
+        return
     # 只固定首次交验时的证据，不要求未来的工作流继续误报成功。
     assert observations[0] == (min(68, size * 2) + int(dependency), paths[34:])
     assert events[-1].type in {"completed", "failed"}

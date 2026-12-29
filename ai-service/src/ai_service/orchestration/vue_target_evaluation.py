@@ -120,3 +120,19 @@ def pending_edits(verdicts: Mapping[str, str]) -> list[str]:
     if set(verdicts.values()) - {"met", "already_met", "unchanged"}:
         raise ValueError("目标未能核验或存在非预期变化")
     return [path for path, verdict in verdicts.items() if verdict == "unchanged"]
+
+
+def completion_diagnostic(
+    reviewer_passed: bool, targets: tuple[Target, ...], verdicts: Mapping[str, str],
+) -> str:
+    """实验旁路只输出固定原因。审查拒绝时不复用上一候选的核验结果。"""
+    if not reviewer_passed:
+        return "REVIEW_REJECTED"
+    if not targets or len(targets) != len(verdicts) or {t.path for t in targets} != verdicts.keys():
+        return "TARGET_UNVERIFIED"
+    statuses = set(verdicts.values())
+    if statuses - {"met", "already_met", "unchanged", "diverged"}:
+        return "TARGET_UNVERIFIED"
+    if "diverged" in statuses:
+        return "TARGET_DIVERGED"
+    return "TARGET_INCOMPLETE" if "unchanged" in statuses else "TARGET_COMPLETE"

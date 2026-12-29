@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from ai_service.orchestration.vue_target_evaluation import capture_targets, evaluate_targets, pending_edits
+from ai_service.orchestration.vue_target_evaluation import capture_targets, completion_diagnostic, evaluate_targets, pending_edits
 
 
 async def test_exact_evidence_uses_current_content_and_only_reads_missing_targets():
@@ -144,3 +144,17 @@ async def test_batch_does_not_accept_partial_or_ambiguous_evidence(invalid):
 
     with pytest.raises(asyncio.CancelledError if invalid == "cancelled" else ValueError):
         await capture_targets(dict.fromkeys(["src/a.js", "src/b.js"], ("a", "b")), batch=batch)
+
+
+async def test_completion_reason_keeps_reviewer_rejection_and_requires_full_evidence():
+    async def read(path):
+        return {"content": "旧"}
+
+    path = "src/a.js"
+    targets = await capture_targets({path: ("旧", "新")}, read)
+    assert completion_diagnostic(False, targets, {path: "unchanged"}) == "REVIEW_REJECTED"
+    assert completion_diagnostic(True, (), {}) == "TARGET_UNVERIFIED"
+    for verdicts in ({}, {"src/b.js": "met"}, {path: "unknown"}, {path: "unexpected"}):
+        assert completion_diagnostic(True, targets, verdicts) == "TARGET_UNVERIFIED"
+    assert completion_diagnostic(True, targets, {path: "diverged"}) == "TARGET_DIVERGED"
+    assert completion_diagnostic(True, targets, {path: "already_met"}) == "TARGET_COMPLETE"
