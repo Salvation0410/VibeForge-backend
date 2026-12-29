@@ -272,8 +272,17 @@ class OpenAICompatibleModel:
                 and (context.get("currentArtifact") or {}).get("exists") is True
                 and generation.get("phase") == "modify_files"
             )
-            # 仅正式已有 Vue 普通修改可选供应商 JSON 模式，仍经相同的本地解析和工具契约校验。
-            if existing_modify and getattr(getattr(self, "_settings", None), "vue_modify_response_format", "text") == "json_object":
+            # 依赖投影标识只来自正式首建子图。修复也可能持有空基线，不能仅凭 exists 选择格式。
+            initial = (
+                "vueDependencyContext" in context
+                and (context.get("currentArtifact") or {}).get("exists") is False
+                and generation.get("phase") in ("plan_files", "write_files")
+            )
+            settings = getattr(self, "_settings", None)
+            if (
+                initial and getattr(settings, "vue_initial_response_format", "text") == "json_object"
+                or existing_modify and getattr(settings, "vue_modify_response_format", "text") == "json_object"
+            ):
                 options["response_format"] = "json_object"
             if (
                 existing_modify

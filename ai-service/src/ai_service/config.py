@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     # Vue 项目可能包含路由页面和组件；为构建修复保留足够的文件工具调用预算。
     vue_explicit_edit_enabled: bool = True
     vue_modify_response_format: Literal["text", "json_object"] = "text"
+    vue_initial_response_format: Literal["text", "json_object"] = "text"
     vue_max_tool_calls: int = Field(default=80, ge=1, le=120)
     max_repair_attempts: int = Field(default=3, ge=0, le=5)
     multi_agent_review_enabled: bool = False

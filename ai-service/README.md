@@ -98,6 +98,7 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | `AI_SERVICE_VUE_MAX_TOOL_CALLS` | `80` | Vue 生成与修复共用，范围 1–120，已有环境显式配置优先 |
 | `AI_SERVICE_VUE_EXPLICIT_EDIT_ENABLED` | `true` | 已有 Vue 严格中文逐文件替换，在审查通过后独立核验 |
 | `AI_SERVICE_VUE_MODIFY_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式已有 Vue 普通修改生成 |
+| `AI_SERVICE_VUE_INITIAL_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式 Vue 首建的规划及写文件阶段 |
 | `AI_SERVICE_MULTI_AGENT_REVIEW_ENABLED` | `false` | Vue 多角色审查 |
 | `AI_SERVICE_CHECKPOINT_ENABLED` | `true` | 工作流状态持久化 |
 | `AI_SERVICE_CHECKPOINT_REQUIRED` | `false` | checkpoint 不可用时是否阻止执行 |
@@ -123,9 +124,11 @@ Invoke-RestMethod http://localhost:8000/health/ready
 
 正式修复在阶段已成功写入、无待写文件且配图满足的完整批次末判断预算：若仍有后续修复机会，剩余共享工具不多于 12 时以 `NEXT_REPAIR_RESERVE` 交回验证；末轮沿用不多于 4 的 `LOW_TOOL_BUDGET`。不截断同批工具，跨过阈值时可能少于 12；旧状态缺少轮次按末轮处理。总额度为80、默认修复三次，不保证下一轮额度足够，也可能提前消耗一次验证机会。
 
+首建格式开关独立于已有工程和审查开关。仅在原始产物明确不存在、携带正式依赖投影且阶段为 `plan_files` 或 `write_files` 时请求指定格式。收尾空工具数组仍需合法 JSON。供应商拒绝不自动降级，空正文、前置说明和错误结构仍走严格校验。修复、兼容入口、静态生成和工具额度不变。更改后重启服务。
+
 正式已有Vue应用的普通修改（vue_agent且原始currentArtifact.exists显式为true）也复用成功写入后的预算交验：连续三个完整成功纯读批次，或剩余共享工具达到原12次下一修复预留阈值时，在同批工具全部执行、无待写文件且配图满足后交回构建与审查；无后续修复机会或旧状态缺轮次用4次。原始基线不会因本次写入改变，首次生成及legacy入口不启用。复用阶段私有成功写入标记和批次计数，恢复保留、旧字段保守；普通修改不新增写前READ_STALLED、repairPlan或写后快照扫描。交验不等于成功，可能提前消耗修复机会；保持80工具/三次修复及原公共协议。
 
-已有项目长链路修改默认共享 80 次工具，下一修复预留仍为 12 次。按完整批次交验，实际位置可跨过第 68 次。可用 `AI_SERVICE_VUE_MAX_TOOL_CALLS=100` 或 `120` 给长任务留出更多工具额度，可能增加调用成本、耗时和上下文压力。JSON 模式仍使用本地严格解析、批次限制与格式纠偏，不影响首次生成、修复或审查。供应商不支持时不会自动降级。更改配置需重启 Python 服务。
+已有项目长链路修改默认共享 80 次工具，下一修复预留仍为 12 次。按完整批次交验，实际位置可跨过第 68 次。可用 `AI_SERVICE_VUE_MAX_TOOL_CALLS=100` 或 `120` 给长任务留出更多工具额度，可能增加调用成本、耗时和上下文压力。普通修改的 JSON 模式仍使用本地严格解析、批次限制与格式纠偏，不影响首次生成、修复或审查。供应商不支持时不会自动降级。更改配置需重启 Python 服务。
 
 明确替换要求 Spring 同步支持 `vue_target_digests`。以下请求会对编号 01 至 48 的文件执行字面替换核验。
 
