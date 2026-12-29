@@ -6,6 +6,7 @@ from typing import Any, TYPE_CHECKING
 
 from ai_service.orchestration.events import EventEmitter
 from ai_service.orchestration.state import WorkflowState
+from ai_service.orchestration.vue_target_guard import verify_targets
 from ai_service.orchestration.routing import _raise_for_incomplete_model_turn
 from ai_service.orchestration.multi_agent_review import run_multi_agent_review
 from ai_service.orchestration.static_generation import invoke_static_model
@@ -102,7 +103,7 @@ def create_verification_nodes(
         )
         # 新候选不能沿用上轮模型诊断；硬校验失败的修复只使用本轮硬校验结果。
         return _with_diagnostics(state, "artifact_validation", {
-            "validation": result, "repair_feedback": "", "quality_passed": False, "review_diagnostics": {},
+            "validation": result, "pending_targets": [], "repair_feedback": "", "quality_passed": False, "review_diagnostics": {},
             "candidate_fingerprints": fingerprints,
             "repair_issues": [], "repair_file_manifest": [], "repair_source_sizes": {},
         }, result.get("valid") is True, "ARTIFACT_VALIDATION_FAILED")
@@ -150,6 +151,7 @@ def create_verification_nodes(
             state["code_gen_type"] == "VUE_PROJECT"
             and state.get("build", {}).get("built") is True
         )
+        snapshot = {}
         if uses_vue_snapshot:
             try:
                 snapshot = await workflow._invoke_tool(
@@ -196,7 +198,7 @@ def create_verification_nodes(
             )
             workflow._raise_if_cancelled(thread_id)
             diagnostic = review_diagnostics(result.passed, result.blocking_issues)
-            return _with_diagnostics(state, "quality_review", {
+            update = _with_diagnostics(state, "quality_review", {
                 "quality_passed": result.passed,
                 "repair_feedback": result.repair_feedback,
                 "review_diagnostics": diagnostic,
@@ -205,6 +207,7 @@ def create_verification_nodes(
                                   for issue in result.blocking_issues],
                 "repair_file_manifest": manifest, "repair_source_sizes": sizes,
             }, result.passed, "QUALITY_REVIEW_FAILED", diagnostic)
+            return await verify_targets(workflow, state, thread_id, snapshot, update)
         review_context = {
             **state["context"],
             "codeGenType": state["code_gen_type"],
@@ -247,12 +250,13 @@ def create_verification_nodes(
                 raise RuntimeError("Vue source snapshot review failed") from None
             raise
         diagnostic = review_diagnostics(passed, result.issues if isinstance(result, SingleReviewResult) else ())
-        return _with_diagnostics(state, "quality_review", {
+        update = _with_diagnostics(state, "quality_review", {
             "quality_passed": passed, "repair_feedback": feedback, "review_diagnostics": diagnostic,
             "candidate_fingerprints": fingerprints,
             "repair_issues": [issue.model_dump() for issue in result.issues] if isinstance(result, SingleReviewResult) else [],
             "repair_file_manifest": manifest, "repair_source_sizes": sizes,
         }, passed, "QUALITY_REVIEW_FAILED", diagnostic)
+        return await verify_targets(workflow, state, thread_id, snapshot, update)
 
     async def repair(state: WorkflowState) -> dict[str, Any]:
         """生成完整修复候选并更新结束元数据，供下一轮重新校验。"""
@@ -288,6 +292,8 @@ def create_verification_nodes(
             code = build.get("errorCode") or "VUE_BUILD_FAILED"
             message = build.get("message") or "Vue project build failed"
             raise ValueError(f"{code}: {message}")
+        if state.get("pending_targets"):
+            raise ValueError("VUE_TARGET_INCOMPLETE: 明确指定的文件仍有遗漏，自动修复次数已用完")
         # 质量拒绝不能打印已经通过的硬校验列表，也不能向公共失败帧回显模型理由。
         prefix = "构建已通过，" if state.get("code_gen_type") == "VUE_PROJECT" else "产物校验已通过，"
         raise ValueError(f"QUALITY_REVIEW_FAILED: {prefix}质量检查未通过，自动修复次数已用完（{count}/{budget}）")

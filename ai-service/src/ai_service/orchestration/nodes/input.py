@@ -5,6 +5,7 @@ from typing import Any, TYPE_CHECKING
 
 from ai_service.orchestration.events import EventEmitter
 from ai_service.orchestration.state import WorkflowState
+from ai_service.orchestration.vue_target_guard import prepare_targets
 from ai_service.orchestration.image_intent import declines_image_assets, requests_image_assets
 from ai_service.models.structured_edit import validated_edit_intent, require_edit_artifact
 
@@ -76,6 +77,7 @@ def create_input_nodes(
                     "status": "progress", "message": "图片搜索暂未返回可用结果，请检查 Pexels 密钥或网络；继续生成页面。",
                 })
         return {
+            **await prepare_targets(workflow, state, thread_id, current_artifact),
             "context": {
                 "appId": state["app_id"],
                 "requestId": state["request_id"],

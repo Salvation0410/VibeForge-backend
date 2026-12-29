@@ -1,13 +1,15 @@
 """真实 PostgreSQL 子图验收；仅验证底层恢复，不开放业务恢复入口。"""
 
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
 from psycopg import AsyncConnection
 
+from ai_service.models.base import ModelTurn, ToolCall
 from ai_service.orchestration.events import EventEmitter
 from ai_service.orchestration.subgraphs.vue import vue_recursion_limit
-from conftest import FakeModel
+from conftest import ChangingSnapshotGateway, FakeModel, FakeToolGateway
 from test_postgres_checkpoint_integration import postgres_url, pytestmark
 from ai_service.infrastructure.postgres_checkpoint import PostgresCheckpoint
 from test_subgraphs import request_for
@@ -58,7 +60,8 @@ async def test_postgres_reconnect_resumes_nested_vue_batch(settings, monkeypatch
     checkpoint = new_checkpoint()
     await checkpoint.start()
     model = BatchModel(reviews=[False, True] if repair else [True])
-    workflow = make_workflow(settings, model, checkpoint)
+    # 与内存恢复用例使用同一变化快照，固定快照会让复审提前命中无进展保护。
+    workflow = make_workflow(settings, model, checkpoint, gateway=ChangingSnapshotGateway())
     emitter = EventEmitter(request_id)
     try:
         monkeypatch.setattr(workflow_module, "build_vue_tool_subgraph", interrupted)
@@ -92,9 +95,13 @@ async def test_postgres_reconnect_resumes_nested_vue_batch(settings, monkeypatch
         assert sum(name == phase for name, _ in model.calls[before_calls:]) == 1
         assert rebuilt_workflow.tool_gateway.calls[:len(before_tools)] == before_tools
         prefix = f"{request_id}:vue-repair:1" if repair else f"{request_id}:vue-generate"
-        tool_ids = [call["toolCallId"] for call in rebuilt_workflow.tool_gateway.calls
-                    if call["toolCallId"].startswith(prefix)]
-        assert tool_ids == [f"{prefix}:1", f"{prefix}:2"]
+        # 写后快照共用修复前缀，但不消耗模型额度。逐项核对，避免漏掉恢复后的重复扫描。
+        calls = [(call["name"], call["toolCallId"]) for call in rebuilt_workflow.tool_gateway.calls
+                 if call["toolCallId"].startswith(prefix)]
+        expected = [("file_write", f"{prefix}:1"), ("file_write", f"{prefix}:2")]
+        if repair:
+            expected.append(("vue_source_snapshot", f"{prefix}:source-snapshot:2"))
+        assert calls == expected
         assert sum(event.type == "completed" for event in emitter.events) == 1
         await checkpoint.cleanup_graph(thread_id)
         assert checkpoint.available
@@ -102,6 +109,102 @@ async def test_postgres_reconnect_resumes_nested_vue_batch(settings, monkeypatch
     finally:
         try:
             await remove_test_thread(checkpoint, thread_id)
+        finally:
+            await checkpoint.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("diverged", [False, True])
+async def test_postgres_resume_keeps_original_targets_after_repair_write(settings, monkeypatch, diverged):
+    """补写已落地而交验尚未执行时重连，不得重新采集基线或信任已写标记。"""
+    import ai_service.orchestration.workflow as workflow_module
+
+    files = {"src/a.js": "旧", "src/b.js": "旧"}
+    writes = []
+
+    class Gateway(FakeToolGateway):
+        async def invoke(self, name, arguments, **kwargs):
+            result = await super().invoke(name, arguments, **kwargs)
+            if name == "vue_target_digests":
+                assert "replacement" in arguments
+                return {"files": [
+                    {"path": path, "sha256": sha256(files[path].encode()).hexdigest(),
+                     "expectedSha256": sha256("新".encode()).hexdigest()} for path in arguments["paths"]
+                ]}
+            if name == "file_modify":
+                path = arguments["relativeFilePath"]
+                assert files[path] == arguments["oldContent"]
+                files[path] = arguments["newContent"]
+                writes.append(path)
+            if name == "vue_source_snapshot":
+                result.update(eligibleFileCount=2, includedFileCount=2, files=[
+                    {"path": path, "content": content, "truncated": False} for path, content in files.items()
+                ])
+            return result
+
+    class Model(FakeModel):
+        def edit(self, path):
+            return ModelTurn("修改", tool_calls=[ToolCall("file_modify", {
+                "relativeFilePath": path, "oldContent": "旧", "newContent": "新",
+            })])
+
+        async def generate(self, branch, context):
+            return ModelTurn("交验") if context["toolResults"] else self.edit("src/a.js")
+
+        async def repair(self, artifact, context):
+            feedback = context["qualityReview"]["repairFeedback"]
+            if len(context["toolResults"]) == 1:
+                assert feedback.endswith("src/b.js")
+                return self.edit("src/b.js")
+            assert "src/b.js" not in feedback and "交验" in feedback
+            return ModelTurn("交验")
+
+    build = workflow_module.build_vue_tool_subgraph
+
+    def interrupt_repair(*args, **kwargs):
+        if kwargs.get("node") == "repair":
+            kwargs["interrupt_after"] = ["execute_tool"]
+        return build(*args, **kwargs)
+
+    request_id = f"postgres-target-{uuid4().hex}"
+    thread = f"42:{request_id}"
+    config = {"configurable": {"thread_id": thread}, "recursion_limit": vue_recursion_limit(settings)}
+    state = {**initial(), "request_id": request_id, "thread_id": thread,
+             "prompt": "把 src/a.js、src/b.js 中的「旧」全部替换为「新」。无需图片。"}
+    gateway = Gateway(artifact_context={"exists": True, "codeGenType": "VUE_PROJECT",
+                                        "entries": list(files), "truncated": False})
+    emitter = EventEmitter(request_id)
+    checkpoint = new_checkpoint()
+    await checkpoint.start()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(workflow_module, "build_vue_tool_subgraph", interrupt_repair)
+            graph = make_workflow(settings, Model(), checkpoint, gateway)._build_graph(emitter, thread, {})
+            await graph.ainvoke(state, config)
+            paused = await paused_vue_state(graph, config, True)
+            assert paused.values["tool_call_count"] == 2
+            assert writes == list(files)
+        await checkpoint.close()
+        # 模拟中断期间外部修改，仅影响内存夹具。恢复后必须核验当前快照。
+        if diverged:
+            files["src/a.js"] = "其他"
+        checkpoint = new_checkpoint()
+        await checkpoint.start()
+        rebuilt = make_workflow(settings, Model(), checkpoint, gateway)._build_graph(emitter, thread, {})
+        if diverged:
+            with pytest.raises(ValueError, match="VUE_TARGET_DIVERGED"):
+                await rebuilt.ainvoke(None, config)
+        else:
+            result = await rebuilt.ainvoke(None, config)
+            assert (result["tool_call_count"], result["repair_count"]) == (2, 1)
+        assert sum(e.type == "completed" for e in emitter.events) == int(not diverged)
+        assert writes == list(files)
+        names = [c["name"] for c in gateway.calls]
+        assert names.count("vue_target_digests") == 1
+        assert names.count("project_build") == 2
+    finally:
+        try:
+            await remove_test_thread(checkpoint, thread)
         finally:
             await checkpoint.close()
 

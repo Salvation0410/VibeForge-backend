@@ -660,6 +660,7 @@ def test_model_max_tokens_defaults_to_8192_and_must_be_positive():
 
 
 def test_generation_budget_defaults_to_eighty_tools_and_three_repairs(monkeypatch):
+    monkeypatch.delenv("AI_SERVICE_VUE_EXPLICIT_EDIT_ENABLED", raising=False)
     monkeypatch.delenv("AI_SERVICE_VUE_MAX_TOOL_CALLS", raising=False)
     monkeypatch.delenv("AI_SERVICE_MAX_REPAIR_ATTEMPTS", raising=False)
     settings = Settings(
@@ -669,11 +670,20 @@ def test_generation_budget_defaults_to_eighty_tools_and_three_repairs(monkeypatc
         spring_gateway_bearer_token="gateway-token",
     )
     assert settings.vue_max_tool_calls == 80
+    assert settings.vue_explicit_edit_enabled is True
     assert settings.max_repair_attempts == 3
 
 
-@pytest.mark.parametrize("limit", [0, 81])
-def test_vue_tool_budget_rejects_values_outside_one_to_eighty(limit):
+@pytest.mark.parametrize("limit", [100, 120])
+def test_vue_expanded_tool_budget_is_configurable(limit):
+    settings = Settings(_env_file=None, internal_bearer_token="internal-token",
+                        spring_gateway_base_url="http://spring.test",
+                        spring_gateway_bearer_token="gateway-token", vue_max_tool_calls=limit)
+    assert settings.vue_max_tool_calls == limit
+
+
+@pytest.mark.parametrize("limit", [0, 121])
+def test_vue_tool_budget_rejects_values_outside_one_to_one_hundred_twenty(limit):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, internal_bearer_token="internal-token",
                  spring_gateway_base_url="http://spring.test",

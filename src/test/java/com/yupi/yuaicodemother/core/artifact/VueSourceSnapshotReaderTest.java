@@ -2,6 +2,7 @@ package com.yupi.yuaicodemother.core.artifact;
 
 import com.yupi.yuaicodemother.enums.CodeGenTypeEnum;
 import com.yupi.yuaicodemother.exception.BusinessException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +27,49 @@ class VueSourceSnapshotReaderTest {
 
     @TempDir
     Path tempDir;
+
+    @AfterEach
+    void removeTestLinkBeforeTarget() throws IOException {
+        // Windows 下先删除目标会留下悬空链接，导致 JUnit 无法清空临时目录。
+        Path link = tempDir.resolve("src/Linked.vue");
+        if (Files.isSymbolicLink(link)) Files.delete(link);
+    }
+
+    @Test
+    void replacementProjectsAllOccurrencesWithoutChangingOriginal() throws Exception {
+        var reader = reader(tempDir);
+        String name = "src/a.js";
+        write(name, "旧 旧\r\n");
+        write("src/b.js", "新 新\r\n");
+        var paths = List.of(name, "src/b.js");
+        var projected = files(reader.replacementDigests(42L, paths, "旧", "新"));
+        var original = files(reader.targetDigests(42L, paths));
+        assertEquals(original.get(0).get("sha256"), projected.get(0).get("sha256"));
+        for (var item : projected) {
+            assertEquals(original.get(1).get("sha256"), item.get("expectedSha256"));
+        }
+        assertEquals("旧 旧\r\n", Files.readString(tempDir.resolve(name)));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "甲", "乙"));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "旧", "旧新"));
+        write(name, "旧".repeat(7000));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "旧", "新版"));
+    }
+
+    @Test
+    void digestsTrackCompleteCurrentFilesOnly() throws Exception {
+        var reader = reader(tempDir);
+        String name = "src/a.js";
+        write(name, "abc");
+        assertEquals(Map.of("files", List.of(Map.of("path", name, "sha256",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))),
+                reader.targetDigests(42L, List.of(name)));
+        write(name, "x".repeat(12001));
+        assertThrows(BusinessException.class, () -> reader.targetDigests(42L, List.of(name)));
+        for (var paths : List.of(List.of(name, name), List.of("src/../a.js"), List.of("src/.env"),
+                List.of("src/dist/a.js"), List.of("src/b.js"), List.of(), java.util.Collections.nCopies(49, name))) {
+            assertThrows(BusinessException.class, () -> reader.targetDigests(42L, paths));
+        }
+    }
 
     @Test
     void returnsOnlyEligibleSourcesInStablePriorityOrder() throws Exception {
@@ -260,6 +304,8 @@ class VueSourceSnapshotReaderTest {
         Path link = tempDir.resolve("src/Linked.vue");
         boolean created = createSymbolicLinkIfSupported(link, tempDir.resolve("src/App.vue"));
         Assumptions.assumeTrue(created, "当前系统不允许创建符号链接");
+        assertThrows(BusinessException.class,
+                () -> reader(tempDir).targetDigests(42L, List.of("src/Linked.vue")));
 
         Map<String, Object> snapshot = reader(tempDir).read(42L);
 

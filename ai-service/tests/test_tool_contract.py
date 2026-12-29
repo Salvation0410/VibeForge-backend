@@ -27,6 +27,10 @@ MODEL_TOOL_NAMES = {
 
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 VALID_CASES = {
+    "vue_target_digests": (
+        {"codeGenType": "VUE_PROJECT", "paths": ["src/App.vue"]},
+        {"files": [{"path": "src/App.vue", "sha256": "a" * 64}]},
+    ),
     "vue_patch_validate": ({"codeGenType": "VUE_PROJECT", "candidates": [{"path": "src/App.vue", "content": "<template/>"}]}, {"version": 1, "status": "ok", "issues": []}),
     "image_search": (
         {"query": "travel landscape", "codeGenType": "VUE_PROJECT"},
@@ -323,6 +327,7 @@ def test_valid_vue_tool_call_returns_a_defensive_argument_copy():
         "artifact_publish",
         "project_build",
         "vue_source_snapshot",
+        "vue_target_digests",
     ],
 )
 def test_internal_workflow_tools_are_rejected_for_model_calls(tool_name: str):

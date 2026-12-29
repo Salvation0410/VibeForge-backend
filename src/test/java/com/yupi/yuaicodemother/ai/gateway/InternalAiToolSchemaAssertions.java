@@ -67,6 +67,7 @@ public final class InternalAiToolSchemaAssertions {
                     "artifact", "<html></html>", "codeGenType", "HTML", "engine", "langgraph",
                     "finishReason", "STOP");
             case "vue_source_snapshot" -> Map.of("codeGenType", "VUE_PROJECT");
+            case "vue_target_digests" -> Map.of("codeGenType", "VUE_PROJECT", "paths", List.of("src/App.vue"));
             case "vue_patch_validate" -> Map.of("codeGenType", "VUE_PROJECT", "candidates", List.of(Map.of("path", "src/App.vue", "content", "<template/>")));
             default -> throw new AssertionError("Missing request example for internal AI tool: " + name);
         };
@@ -83,6 +84,7 @@ public final class InternalAiToolSchemaAssertions {
             case "artifact_validate" -> Map.of("valid", true, "errors", List.of());
             case "artifact_publish" -> Map.of(
                     "published", true, "versionId", "v1", "hashes", Map.of("index.html", "sha256"));
+            case "vue_target_digests" -> Map.of("files", List.of(Map.of("path", "src/App.vue", "sha256", "a".repeat(64))));
             case "vue_patch_validate" -> Map.of("version", 1, "status", "ok", "issues", List.of());
             case "project_build" -> Map.of("built", true, "errorCode", "", "message", "");
             case "vue_source_snapshot" -> Map.of(

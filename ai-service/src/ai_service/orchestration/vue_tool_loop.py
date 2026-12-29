@@ -251,6 +251,16 @@ def create_vue_loop_nodes(
                 "retryCount": loop["retry_count"],
             },
         }
+        if repair_budget_guard and state.get("pending_targets") and loop.get("successful_write"):
+            # 只更新本次模型看到的清单。已写不代表正确，交验仍按原始目标全部复核。
+            outstanding = [p for p in state.get("pending_targets", []) if p not in loop["written_files"]]
+            model_context["qualityReview"] = {
+                "repairFeedback": (
+                    "本轮只剩以下目标尚未写入，不要重复已执行的替换，补改后交验：" + ", ".join(outstanding)
+                    if outstanding
+                    else "本轮明确目标已写入，请交验。"
+                )
+            }
         if loop.get("dependency_context_enabled", False):
             pending = ordered_pending_files(model_context["vueGeneration"]["pendingFiles"])
             model_context["vueGeneration"].update(pendingFiles=pending, nextWriteFiles=pending[: loop["batch_limit"]])
@@ -654,6 +664,16 @@ def create_vue_loop_nodes(
                     has_next_repair=has_next_repair,
                     read_batches=loop.get("read_only_batches", 0),
                 )
+                # 仅正式末轮有明确未写目标时再给完整批次机会。写入记录只用于调度，最终仍核对摘要。
+                if (
+                    repair_budget_guard
+                    and budget_reason == "LOW_TOOL_BUDGET"
+                    and state.get("repair_count") == workflow.settings.max_repair_attempts
+                    and workflow.settings.vue_max_tool_calls - state.get("tool_call_count", 0) >= 2
+                    and loop.get("read_only_batches", 0) < REPAIR_READ_BATCH_LIMIT
+                    and set(state.get("pending_targets", [])) - set(loop["written_files"])
+                ):
+                    budget_reason = None
             initial_reason = None
             if ready and loop.get("initial_handoff_enabled") is True:
                 current = {**state, "vue_loop": loop}

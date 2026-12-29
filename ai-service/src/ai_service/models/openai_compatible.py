@@ -262,14 +262,21 @@ class OpenAICompatibleModel:
     async def generate(self, branch: str, context: dict[str, Any]) -> ModelTurn:
         """生成代码产物，并解析 Vue 分支返回的结构化工具调用。"""
         generation_instructions = generation_system_prompt(branch) + frontend_instructions(context)
+        options = {}
         if branch == "VUE_PROJECT":
             generation_instructions = f"{generation_instructions}\n\n{vue_tool_prompt()}"
             generation = context.get("vueGeneration") or {}
             limit = generation.get("maxToolCallsPerTurn")
-            if (
+            existing_modify = (
                 "_modifyLatestBatchSize" in context
                 and (context.get("currentArtifact") or {}).get("exists") is True
                 and generation.get("phase") == "modify_files"
+            )
+            # 仅正式已有 Vue 普通修改可选供应商 JSON 模式，仍经相同的本地解析和工具契约校验。
+            if existing_modify and getattr(getattr(self, "_settings", None), "vue_modify_response_format", "text") == "json_object":
+                options["response_format"] = "json_object"
+            if (
+                existing_modify
                 and type(limit) is int and limit in (1, 2)
                 and (context.get("vueFormatFeedback") or context.get("batchRetryFeedback"))
             ):
@@ -285,7 +292,7 @@ class OpenAICompatibleModel:
             SystemMessage(content=generation_instructions),
             HumanMessage(content=json.dumps(context, ensure_ascii=False)),
         ]
-        response = await self._invoke(messages, generation=True)
+        response = await self._invoke(messages, generation=True, **options)
         raw = str(response.content)
         if branch != "VUE_PROJECT":
             return _model_turn(response, raw)
