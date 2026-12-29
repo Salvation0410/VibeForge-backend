@@ -118,9 +118,11 @@ class Settings(BaseSettings):
     rag_document_chunk_limit: int = Field(default=1, ge=1, le=2)
     rag_min_rerank_score: float | None = Field(default=None, allow_inf_nan=False)
     rag_answer_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
-    # 仅客服回答显式启用供应商 JSON 对象约束；默认不发送额外请求参数。
+    # 未指定时单审查继承普通输出额度，不随生成额度变化。
+    vue_review_max_tokens: int | None = Field(default=None, ge=1)
     vue_review_response_format: Literal["text", "json_object"] = "text"
     vue_review_format_retry: bool = True
+    # 客服回答独立选择供应商 JSON 对象约束。
     rag_answer_response_format: Literal["text", "json_object"] = "text"
     rag_prompt_max_bytes: int = Field(default=16_384, ge=1024, le=1_000_000)
     rag_collection_retention_generations: int = Field(default=2, ge=2, le=20)
@@ -153,7 +155,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_input_budget(self) -> "Settings":
-        if max(self.model_max_tokens, self.generation_max_tokens) + self.model_context_overhead_tokens >= self.model_context_window_tokens:
+        largest_output = max(self.model_max_tokens, self.generation_max_tokens, self.vue_review_max_tokens or 0)
+        if largest_output + self.model_context_overhead_tokens >= self.model_context_window_tokens:
             raise ValueError("模型上下文窗口必须大于输出额度与协议预留额度之和")
         return self
 

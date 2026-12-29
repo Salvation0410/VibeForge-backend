@@ -7,7 +7,7 @@ from typing import Any, Literal
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langsmith import tracing_context
-from openai import APITimeoutError
+from openai import APITimeoutError, LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from ai_service.config import Settings
@@ -95,21 +95,23 @@ class OpenAICompatibleModel:
             return None
         return getattr(settings, "generation_max_tokens", settings.model_max_tokens) if generation else settings.model_max_tokens
 
-    def _check_budget(self, messages, *, generation=False):
+    def _check_budget(self, messages, *, generation=False, output_tokens: int | None = None):
         # 当前产物、历史及工具结果会继续增长，实际模型调用前再次检查完整载荷。
         settings = getattr(self, "_settings", None)
         if settings is not None:
             return check_context_budget(
                 [{"role": message.type, "content": message.content} for message in messages],
                 context_tokens=settings.model_context_window_tokens,
-                output_tokens=self._output_tokens(generation),
+                output_tokens=output_tokens if output_tokens is not None else self._output_tokens(generation),
                 overhead_tokens=settings.model_context_overhead_tokens,
             )
 
-    async def _invoke(self, messages, *, response_format: Literal["json_object"] | None = None, generation=False):
-        self._check_budget(messages, generation=generation)
-        # 请求级覆盖避免污染共享客户端，生成与客服可并发使用不同输出额度。
-        options = {"max_tokens": self._output_tokens(True)} if generation and self._output_tokens(True) is not None else {}
+    async def _invoke(self, messages, *, response_format: Literal["json_object"] | None = None,
+                      generation=False, review_max_tokens: int | None = None):
+        # 预算与供应商请求使用同一覆盖值。未覆盖时仍继承客户端普通额度。
+        override = self._output_tokens(True) if generation else review_max_tokens
+        self._check_budget(messages, output_tokens=override)
+        options = {"max_tokens": override} if override is not None else {}
         with tracing_context(enabled=False):
             if response_format == "json_object":
                 # 格式只约束本次请求，不能修改共享客户端而污染并发生成调用。
@@ -327,8 +329,18 @@ class OpenAICompatibleModel:
         response_format = "json_object" if is_vue and getattr(settings, "vue_review_response_format", None) == "json_object" else None
         retry_enabled = is_vue and getattr(settings, "vue_review_format_retry", False)
         kwargs = {"response_format": response_format} if response_format else {}
+        # 只对显式 Vue 单审查及同候选格式纠偏生效；长度截断仍直接失败。
+        review_limit = getattr(settings, "vue_review_max_tokens", None) if is_vue else None
+        if review_limit is not None:
+            kwargs["review_max_tokens"] = review_limit
         for attempt in (1, 2):
-            response = await self._invoke(messages, **kwargs)
+            try:
+                response = await self._invoke(messages, **kwargs)
+            except LengthFinishReasonError:
+                # JSON 模式下 SDK 可能在返回消息前报告截断，与普通 length 同样直接失败。
+                if not response_format:
+                    raise
+                raise SingleReviewOutputError(incomplete=True) from None
             try:
                 return self._parse_review_response(response, attempt=attempt)
             except SingleReviewOutputError as exc:
