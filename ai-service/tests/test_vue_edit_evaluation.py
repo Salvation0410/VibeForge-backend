@@ -8,6 +8,7 @@ from ai_service.api.schemas import GenerationRequest
 from ai_service.models.base import ModelTurn, ToolCall
 from ai_service.orchestration.nodes import verification
 from ai_service.orchestration.vue_edit_evaluation import unconfirmed_targets
+from ai_service.orchestration.vue_target_evaluation import capture_targets, evaluate_targets, pending_edits
 from conftest import FakeModel, FakeToolGateway, MemoryCheckpoint
 from test_vue_subgraph import make_workflow
 
@@ -22,6 +23,12 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
 
     expected = dict.fromkeys(paths, "active: false")
     observations = []
+    pending = []
+
+    async def read(path):
+        return {"content": files[path]}
+
+    targets = await capture_targets({path: (files[path], expected[path]) for path in paths}, read)
 
     if guard:
         # 仅实验夹具知道精确目标。独立记录审查 PASS，再让未完成项沿普通修复路径处理。
@@ -30,9 +37,8 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
         def check_after_review(state, stage, update, passed, *args, **kwargs):
             outcome = diagnostics(state, stage, update, passed, *args, **kwargs)
             if stage == "quality_review" and passed:
-                missing = unconfirmed_targets(expected, state["context"]["toolResults"], {})
-                if missing:
-                    return {**outcome, "quality_passed": False, "repair_feedback": ", ".join(missing)}
+                if pending:
+                    return {**outcome, "quality_passed": False, "repair_feedback": ", ".join(pending)}
             return outcome
 
         monkeypatch.setattr(verification, "_with_diagnostics", check_after_review)
@@ -55,7 +61,10 @@ async def test_explicit_target_evidence_at_reserve(settings, caplog, monkeypatch
             # 在真实模型投影之前观察可信工具历史，不把历史源码重新塞给审查模型。
             history = context["toolResults"]
             observations.append((len(history), unconfirmed_targets(expected, history, json.loads(artifact))))
-            return await super().review(artifact, context)
+            passed = await super().review(artifact, context)
+            if guard and passed:
+                pending[:] = pending_edits(await evaluate_targets(targets, json.loads(artifact), read))
+            return passed
 
         async def generate(self, branch, context):
             count = len(context["toolResults"])
