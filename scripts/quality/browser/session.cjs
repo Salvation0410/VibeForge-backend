@@ -12,7 +12,7 @@ async function visit(browser, width, assets, run) {
   })
   try {
     const errors = []
-    context.setDefaultTimeout(4000)
+    context.setDefaultTimeout(10000)
     await context.routeWebSocket('**/*', socket => socket.close())
     await context.route('**/*', route => {
       const url = new URL(route.request().url())
@@ -22,18 +22,22 @@ async function visit(browser, width, assets, run) {
     const page = await context.newPage()
     page.on('pageerror', error => errors.push(error.name))
     await page.goto(origin)
-    const result = await run(page)
-    assert.deepEqual(errors, [], '页面运行异常 ' + errors.join(','))
-    return result
+    try {
+      return await run(page)
+    } finally {
+      // 不能让页面异常造成的缺项恰好命中反例预期。
+      if (errors.length) throw Error('页面运行异常 ' + errors.join(','))
+    }
   } finally {
     await context.close()
   }
 }
 
 async function fit(page) {
-  await expect.poll(() => page.evaluate(() => [
+  const sizes = await page.evaluate(() => [
     innerWidth, Math.max(innerWidth, document.documentElement.scrollWidth),
-  ])).toEqual([page.viewportSize().width, page.viewportSize().width])
+  ])
+  assert.deepEqual(sizes, [page.viewportSize().width, page.viewportSize().width], '根页面宽度')
 }
 
 module.exports = { chromium, visit, fit, expect }

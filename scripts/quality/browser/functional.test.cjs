@@ -12,6 +12,24 @@ const html = name => fs.readFileSync(path.join(__dirname, name + '.html'), 'utf8
 const fixture = body => new Map([['/', { body, contentType: 'text/html; charset=utf-8' }]])
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
+test('390 区分表格局部滚动和根页面溢出', async () => {
+  const table = shrink => fixture(`<!DOCTYPE html>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <body style="margin:0;display:grid">
+      <section style="min-width:${shrink}"><div style="overflow-x:auto">
+        <table style="width:460px"><tr><td>订单</td><td><button onclick="this.innerText='完成'">查看</button></td></tr></table>
+      </div></section>
+    </body>`)
+  const inspect = async page => {
+    await fit(page)
+    await button(page,'查看').tap()
+    await expect(button(page,'完成')).toBeVisible()
+  }
+  await visit(browser,390,table('0'),inspect)
+  await assert.rejects(visit(browser,390,table('auto'),inspect), e =>
+    e instanceof assert.AssertionError && e.message.startsWith('根页面宽度') && e.actual[1] > 390)
+})
+
 async function orders(page) {
   const rows = page.getByRole('list', { name: '订单' }).getByRole('listitem')
   const all = ['A 已付', 'B 待付', 'C 已付']

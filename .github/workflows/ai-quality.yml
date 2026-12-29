@@ -33,3 +33,8 @@ jobs:
         run: python scripts/quality/check.py python
       - name: Java and Node contracts
         run: python scripts/quality/check.py contracts
+      - name: Install pinned Chromium shell
+        working-directory: scripts/quality
+        run: node node_modules/playwright/cli.js install chromium --only-shell
+      - name: Offline browser regressions
+        run: python scripts/quality/check.py browser

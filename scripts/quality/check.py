@@ -86,16 +86,27 @@ def check_contracts() -> None:
         require_executed(report)
 
 
+def check_browser() -> None:
+    # 独立运行时复用已安装的锁定依赖，浏览器缺失必须报错。
+    # 避免两份测试在 Windows 上同时冷启动浏览器。
+    run(
+        "node", "--test", "--test-concurrency=1",
+        "browser/functional.test.cjs", "browser/shop.test.cjs", cwd=FIXTURES,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "suite", choices=["all", "python", "contracts"], nargs="?", default="all"
+        "suite", choices=["all", "python", "contracts", "browser"], nargs="?", default="all"
     )
     suite = parser.parse_args().suite
     if suite in {"all", "python"}:
         check_python()
     if suite in {"all", "contracts"}:
         check_contracts()
+    if suite in {"all", "browser"}:
+        check_browser()
 
 
 if __name__ == "__main__":

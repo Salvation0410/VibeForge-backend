@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  nav { display:flex; gap:1rem }
+  header button { display:none }
+  @media(max-width:600px) {
+    header button { display:block }
+    nav:not(.open) { display:none }
+  }
+  main { min-height:120vh }
+  button, input, select { padding:8px; margin:4px }
+  li { overflow-wrap:anywhere }
+</style>
+<div id="app">
+  <header>
+    <button @click="open=!open">菜单</button>
+    <nav :class="{open}">
+      <router-link to="/">商品</router-link>
+      <router-link to="/saved">收藏</router-link>
+      <router-link to="/cart">购物车</router-link>
+    </nav>
+  </header>
+  <output>已选 {{ cart.length }} 件</output>
+  <router-view></router-view>
+</div>
+<script src="/vue.js"></script>
+<script src="/router.js"></script>
+<script>
+const { reactive, ref } = Vue
+const items = reactive([
+  { id:1, name:'白茶', kind:'茶', price:30 },
+  { id:2, name:'白瓷杯', kind:'器具', price:40 },
+  { id:3, name:'红茶', kind:'茶', price:50 },
+  { id:4, name:'白桃茶', kind:'茶', price:60 },
+])
+const saved = reactive([])
+const cart = reactive([])
+const SearchBox = {
+  props:['modelValue'], emits:['update:modelValue'],
+  template:`<input aria-label="搜索" :value="modelValue"
+    @input="$emit('update:modelValue',$event.target.value)">`
+}
+const Catalog = {
+  components:{ SearchBox },
+  data:() => ({ query:'', kind:'', page:1, items, draft:'', editing:null, target:null }),
+  computed:{
+    matches() {
+      return items.filter(x => x.name.includes(this.query) && (!this.kind || x.kind === this.kind))
+    }
+  },
+  watch:{ query(){ this.page=1 }, kind(){ this.page=1 } },
+  methods:{
+    submit() {
+      if (!this.draft.trim()) return
+      if (this.editing) this.editing.name=this.draft.trim()
+      else items.unshift({ id:5, name:this.draft.trim(), kind:'茶', price:20 })
+      this.editing=null
+      this.draft=''
+    },
+    remove() {
+      items.splice(items.indexOf(this.target),1)
+      this.$refs.confirm.close()
+    }
+  },
+  template:`<main>
+    <a href="#report">查看统计</a>
+    <div><search-box v-model="query"></search-box>
+    <select aria-label="类别" v-model="kind"><option value="">全部</option><option>茶</option><option>器具</option></select>
+    <button @click="query=kind=''">重置</button></div>
+    <form @submit.prevent="submit"><input required aria-label="名称" v-model="draft"><button>保存</button></form>
+    <output>共 {{ matches.length }} 项</output>
+    <ul><li v-for="x in matches.slice((page-1)*2,page*2)" :key="x.id">
+      <router-link :to="'/detail/'+x.id">{{x.name}}</router-link>
+      <button @click="editing=x; draft=x.name">编辑</button>
+      <button @click="target=x; $refs.confirm.showModal()">删除</button>
+    </li></ul>
+    <p v-if="!matches.length">暂无结果</p>
+    <button :disabled="page===1" @click="page--">上一页</button>
+    <button :disabled="page*2>=matches.length" @click="page++">下一页</button>
+    <dialog ref="confirm">删除{{target?.name}}？
+      <button @click="$refs.confirm.close()">取消</button><button @click="remove">确认</button>
+    </dialog>
+    <div style="height:110vh"></div>
+    <label>开始日期<input type="date" v-model="from"></label>
+    <label>结束日期<input type="date" v-model="to"></label>
+    <h2 id="report">合计 {{sum}}，峰值 {{peak}}</h2>
+  </main>`,
+  setup() {
+    const from=ref('2026-01-01'), to=ref('2026-01-03')
+    const days=Vue.computed(() => [
+      ['2026-01-01',8],['2026-01-02',8],['2026-01-03',3]
+    ].filter(([day]) => from.value<=day && day<=to.value))
+    const sum=Vue.computed(() => days.value.reduce((n,d)=>n+d[1],0))
+    const peak=Vue.computed(() => {
+      const max=Math.max(...days.value.map(d=>d[1]))
+      return days.value.filter(d=>d[1]===max).map(d=>d[0]).join('、') || '无'
+    })
+    return {from,to,sum,peak}
+  }
+}
+const Detail = {
+  setup:() => ({ saved, cart, item:items.find(x=>x.id===Number(VueRouter.useRoute().params.id)) }),
+  template:`<main><h1>{{item.name}} {{item.price}} 元</h1>
+    <button @click="saved.push(item)">收藏</button>
+    <button @click="cart.push(item)">加购</button></main>`
+}
+const Saved = { setup:()=>({saved}), template:'<main><p v-for="x in saved">{{x.name}}</p></main>' }
+const Cart = {
+  setup:()=>({ cart, total:Vue.computed(()=>cart.reduce((n,x)=>n+x.price,0)) }),
+  template:`<main><p v-for="x in cart">{{x.name}}</p>
+    <output>原价 {{total}}，实付 {{total-(total>=100?15:0)+(total>0 && total<80?8:0)}}</output></main>`
+}
+const router = VueRouter.createRouter({
+  history:VueRouter.createWebHistory(),
+  routes:[['/',Catalog],['/detail/:id',Detail],['/saved',Saved],['/cart',Cart]]
+    .map(([path,component])=>({path,component}))
+})
+Vue.createApp({ setup:()=>({open:ref(false),cart}) }).use(router).mount('#app')
+</script>
