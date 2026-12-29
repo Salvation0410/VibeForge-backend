@@ -315,6 +315,44 @@
       }
     },
     {
+      "name": "vue_target_digests",
+      "aliases": [],
+      "modelCallable": false,
+      "modelArguments": [],
+      "description": "按指定顺序返回当前 Vue 目标文件全文摘要，仅供工作流核验。",
+      "requestSchema": {
+        "type": "object",
+        "properties": {
+          "codeGenType": {"const": "VUE_PROJECT"},
+          "paths": {
+            "type": "array", "minItems": 1, "maxItems": 48, "uniqueItems": true,
+            "items": {"type": "string", "maxLength": 256, "pattern": "^src/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+[.](js|ts|vue|css)$"}
+          }
+        },
+        "required": ["codeGenType", "paths"],
+        "additionalProperties": false
+      },
+      "responseSchema": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "array", "minItems": 1, "maxItems": 48,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {"type": "string", "maxLength": 256, "pattern": "^src/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+[.](js|ts|vue|css)$"},
+                "sha256": {"type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$"}
+              },
+              "required": ["path", "sha256"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["files"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "vue_source_snapshot",
       "aliases": [],
       "modelCallable": false,

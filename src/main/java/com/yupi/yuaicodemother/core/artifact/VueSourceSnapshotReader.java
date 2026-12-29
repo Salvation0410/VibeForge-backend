@@ -23,9 +23,13 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -76,6 +80,48 @@ public class VueSourceSnapshotReader {
             sources.add(readSource(root, root.resolve(relativePath)));
         }
         return buildSnapshot(sources, selection.eligibleFileCount());
+    }
+
+    /** 仅核对调用方明确指定的文件。逐个读取，不能作为整批原子快照。 */
+    public Map<String, Object> targetDigests(long appId, List<?> paths) {
+        if (paths.isEmpty() || paths.size() > 48) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标数量非法");
+        }
+        Set<String> seen = new HashSet<>();
+        List<String> names = new ArrayList<>();
+        for (Object item : paths) {
+            if (!(item instanceof String name) || name.length() > 256
+                    || !name.matches("src/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.(js|ts|vue|css)")
+                    || !seen.add(name.toLowerCase(Locale.ROOT))) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标路径非法或重复");
+            }
+            names.add(name);
+        }
+        Path root = artifactPathResolver.resolveActiveRoot(CodeGenTypeEnum.VUE_PROJECT, appId);
+        List<Map<String, String>> files = new ArrayList<>();
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+        for (String name : names) {
+            Path file = root.resolve(name);
+            for (Path dir = file.getParent(); ; dir = dir.getParent()) {
+                if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+                        || (!dir.equals(root) && isExcludedDirectory(dir.getFileName().toString()))) {
+                    throw readFailure();
+                }
+                if (dir.equals(root)) break;
+            }
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw readFailure();
+            SourceFile source = readSource(root, file);
+            // 截断文本不能代表文件全文，任一目标不可核验时整批失败。
+            if (source.truncated()) throw readFailure();
+            byte[] bytes = source.content().getBytes(StandardCharsets.UTF_8);
+            files.add(Map.of("path", name, "sha256", HexFormat.of().formatHex(digest.digest(bytes))));
+        }
+        return Map.of("files", files);
     }
 
     CandidateSelection collectEligiblePaths(Path root, EntryBudget entryBudget) {

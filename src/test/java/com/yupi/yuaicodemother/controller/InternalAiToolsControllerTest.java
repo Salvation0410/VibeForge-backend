@@ -371,6 +371,22 @@ class InternalAiToolsControllerTest {
     }
 
     @Test
+    void targetDigestsBypassCachedToolResults() {
+        var reader = mock(VueSourceSnapshotReader.class);
+        var cache = mock(ToolInvocationIdempotencyService.class);
+        var controller = controller(mock(ArtifactPublicationService.class), mock(ArtifactPathResolver.class),
+                mock(ArtifactContextReader.class), reader, cache);
+        var paths = java.util.List.of("src/App.vue");
+        var expected = InternalAiToolSchemaAssertions.validResponseExample("vue_target_digests");
+        when(reader.targetDigests(42L, paths)).thenReturn(expected);
+        assertEquals(expected, invokeTool(controller, "vue_target_digests",
+                Map.of("codeGenType", "VUE_PROJECT", "paths", paths)));
+        assertThrows(BusinessException.class, () -> invokeTool(controller, "vue_target_digests",
+                Map.of("codeGenType", "HTML", "paths", paths)));
+        verifyNoInteractions(cache);
+    }
+
+    @Test
     void readsVueSourceSnapshotWithoutCachingSourceInIdempotencyRedis() {
         var snapshotReader = mock(VueSourceSnapshotReader.class);
         var idempotencyService = mock(ToolInvocationIdempotencyService.class);
