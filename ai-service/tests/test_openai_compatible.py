@@ -834,3 +834,33 @@ async def test_vue_edit_retry_guidance_stays_out_of_normal_initial_legacy_and_re
         assert json.loads(human.content).get("vueFormatFeedback") == source.get("vueFormatFeedback")
     await model.repair("当前快照", context)
     assert "同一文件多次调用也要逐项计数" not in model._client.messages[0].content
+
+@pytest.mark.parametrize("phase,exists,formal,expected", [
+    ("plan_files", False, True, True), ("write_files", False, True, True),
+    ("write_files", False, False, False), ("modify_files", True, True, False),
+    ("write_files", True, True, False), ("modify_files", False, True, False),
+])
+@pytest.mark.parametrize("raw", ["", '写入总额卡。\n{"toolCalls":[]}', '{"toolCalls":"无效"}'])
+async def test_initial_format_preserves_strict_contract(settings, phase, exists, formal, expected, raw):
+    # 首建现场既有空正文，也有 JSON 之前夹带说明，均不能当成交验信号。
+    context = {"prompt": "区域看板", "currentArtifact": {"exists": exists},
+               "vueGeneration": {"phase": phase, "maxToolCallsPerTurn": 2}}
+    if formal:
+        context["vueDependencyContext"] = {"version": 1, "sources": {}, "latestBatchSize": 0}
+    model = model_with_response(raw)
+    model._settings = settings.model_copy(update={"vue_initial_response_format": "json_object"})
+    turn = await model.generate("VUE_PROJECT", context)
+    assert model._client.options.get("response_format") == ({"type": "json_object"} if expected else None)
+    assert turn.vue_output_invalid and not turn.tool_calls
+
+
+async def test_initial_format_default_is_text(settings):
+    assert Settings.model_fields["vue_initial_response_format"].default == "text"
+    model = model_with_response('{"content":"写入完成","toolCalls":[]}')
+    model._settings = settings.model_copy(update={"vue_initial_response_format": "text"})
+    turn = await model.generate("VUE_PROJECT", {
+        "currentArtifact": {"exists": False}, "vueGeneration": {"phase": "write_files"},
+        "vueDependencyContext": {"version": 1, "sources": {}, "latestBatchSize": 0},
+    })
+    assert "response_format" not in model._client.options
+    assert not turn.vue_output_invalid

@@ -11,6 +11,7 @@ from ai_service.models.tool_contract import validate_vue_tool_call
 from ai_service.models.vue_dependencies import record_dependency_sources, ordered_pending_files
 from ai_service.orchestration.vue_initial_handoff import (
     initial_handoff_ready,
+    initial_history_ready,
     initial_reserve_ready,
     record_initial_result,
 )
@@ -684,6 +685,10 @@ def create_vue_loop_nodes(
                     current, max_tools=workflow.settings.vue_max_tool_calls, max_repairs=max_repairs
                 ):
                     initial_reason = "INITIAL_NEXT_REPAIR_RESERVE"
+                elif getattr(workflow.settings, "vue_initial_history_guard", False) and initial_history_ready(
+                    current, max_repairs=max_repairs
+                ):
+                    initial_reason = "INITIAL_HISTORY_READ_LIMIT"
             reason = initial_reason or (
                 "REPEATED_SOURCE_SNAPSHOT"
                 if write_cycle

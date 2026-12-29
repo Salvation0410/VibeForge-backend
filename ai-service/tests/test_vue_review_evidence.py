@@ -41,10 +41,12 @@ async def test_vue_review_discards_generation_history_without_losing_edit_constr
     assert VUE_REVIEW_EVIDENCE_INSTRUCTIONS in model._client.messages[0].content
 
 
-async def test_vue_review_oversized_snapshot_fails_before_provider_without_truncation():
+@pytest.mark.parametrize("review_limit", [None, 4000])
+async def test_vue_review_oversized_snapshot_fails_before_provider_without_truncation(review_limit):
     model = model_with_response('{"verdict":"PASS","issues":[]}')
+    # 固定小窗口下的两种审查额度，避免本机大窗口配置先触发设置校验。
     model._settings = Settings(model_context_window_tokens=16000, model_max_tokens=2000, generation_max_tokens=2000,
-                               model_context_overhead_tokens=1000)
+                               model_context_overhead_tokens=1000, vue_review_max_tokens=review_limit)
     with pytest.raises(InputReviewError):
         await model.review("源码" * 10000, {"codeGenType": "VUE_PROJECT", "prompt": "检查"})
     assert model._client.messages is None

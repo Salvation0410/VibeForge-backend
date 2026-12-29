@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     preparation_diagnostics_enabled: bool = True
     prompt_rewrite_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     prompt_rewrite_max_tokens: int = Field(default=1500, ge=128, le=4096)
+    # 仅兼容该扩展的供应商可显式关闭首建摘要推理，默认不发送额外参数。
+    vue_initial_rewrite_thinking: Literal["default", "disabled"] = "default"
     prompt_rewrite_max_bytes: int = Field(default=8192, ge=256, le=16384)
 
     # 审核默认开启；故障不能静默跳过。字节上界用于保守预算检查，非供应商精确 token 数。
@@ -62,6 +64,8 @@ class Settings(BaseSettings):
     # Vue 项目可能包含路由页面和组件；为构建修复保留足够的文件工具调用预算。
     vue_explicit_edit_enabled: bool = True
     vue_modify_response_format: Literal["text", "json_object"] = "text"
+    vue_initial_response_format: Literal["text", "json_object"] = "text"
+    vue_initial_history_guard: bool = False
     vue_max_tool_calls: int = Field(default=80, ge=1, le=120)
     max_repair_attempts: int = Field(default=3, ge=0, le=5)
     multi_agent_review_enabled: bool = False
@@ -117,9 +121,11 @@ class Settings(BaseSettings):
     rag_document_chunk_limit: int = Field(default=1, ge=1, le=2)
     rag_min_rerank_score: float | None = Field(default=None, allow_inf_nan=False)
     rag_answer_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
-    # 仅客服回答显式启用供应商 JSON 对象约束；默认不发送额外请求参数。
+    # 未指定时单审查继承普通输出额度，不随生成额度变化。
+    vue_review_max_tokens: int | None = Field(default=None, ge=1)
     vue_review_response_format: Literal["text", "json_object"] = "text"
     vue_review_format_retry: bool = True
+    # 客服回答独立选择供应商 JSON 对象约束。
     rag_answer_response_format: Literal["text", "json_object"] = "text"
     rag_prompt_max_bytes: int = Field(default=16_384, ge=1024, le=1_000_000)
     rag_collection_retention_generations: int = Field(default=2, ge=2, le=20)
@@ -152,7 +158,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_input_budget(self) -> "Settings":
-        if max(self.model_max_tokens, self.generation_max_tokens) + self.model_context_overhead_tokens >= self.model_context_window_tokens:
+        largest_output = max(self.model_max_tokens, self.generation_max_tokens, self.vue_review_max_tokens or 0)
+        if largest_output + self.model_context_overhead_tokens >= self.model_context_window_tokens:
             raise ValueError("模型上下文窗口必须大于输出额度与协议预留额度之和")
         return self
 

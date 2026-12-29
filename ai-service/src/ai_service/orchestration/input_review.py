@@ -2,8 +2,11 @@
 
 import asyncio
 import logging
+import time
 import unicodedata
 from typing import Any
+
+from pydantic import ValidationError
 
 from ai_service.config import Settings
 from ai_service.models.input_review import InputReviewError, InputReviewResult, check_context_budget
@@ -55,19 +58,31 @@ class InputReviewer:
         if not self.settings.input_review_enabled:
             return InputReviewResult(decision="ALLOW", reason="NONE", message="", questions=[])
         for attempt in range(self.settings.input_review_max_retries + 1):
+            started = time.monotonic()
+            deadline = asyncio.timeout(self.settings.input_review_timeout_seconds)
             try:
-                async with asyncio.timeout(self.settings.input_review_timeout_seconds):
+                async with deadline:
                     result = await self.model.review_input(context)
                     # 注入的模型也必须遵守同一严格协议，不能把任意 dict 或字符串当作通过。
                     result = InputReviewResult.model_validate(result)
-                logger.info("输入审核 request_id=%s decision=%s reason=%s attempt=%d",
-                            request_id, result.decision, result.reason, attempt + 1)
+                logger.info("输入审核 request_id=%s decision=%s reason=%s attempt=%d elapsed_ms=%d",
+                            request_id, result.decision, result.reason, attempt + 1,
+                            (time.monotonic() - started) * 1000)
                 return self.enforce(result)
             except InputReviewError:
                 raise
-            except Exception:
-                # 不记录模型原文、上游异常或请求正文，避免审核失败暴露隐私/凭据。
-                logger.warning("输入审核不可用 request_id=%s attempt=%d", request_id, attempt + 1)
+            except Exception as exc:
+                # 仅本层计时器到期才归为本地超时，不能据此推断供应商内部排队时间。
+                if deadline.expired():
+                    failure = "DEADLINE"
+                elif isinstance(exc, TimeoutError):
+                    failure = "UPSTREAM_TIMEOUT"
+                elif isinstance(exc, ValidationError):
+                    failure = "INVALID_RESULT"
+                else:
+                    failure = "CALL_ERROR"
+                logger.warning("输入审核不可用 request_id=%s attempt=%d failure=%s elapsed_ms=%d",
+                               request_id, attempt + 1, failure, (time.monotonic() - started) * 1000)
         raise InputReviewError("INPUT_REVIEW_UNAVAILABLE", "输入审核服务暂不可用，请稍后重试。本轮尚未开始生成。")
 
     @staticmethod

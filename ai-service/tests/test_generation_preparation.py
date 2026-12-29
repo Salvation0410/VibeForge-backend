@@ -64,6 +64,7 @@ def test_configuration_defaults_are_on_and_bounded(settings):
     assert fresh.frontend_skills_enabled and fresh.prompt_rewrite_enabled
     assert fresh.prompt_rewrite_max_bytes == 8192
     assert fresh.prompt_rewrite_max_tokens == 1500
+    assert fresh.vue_initial_rewrite_thinking == "default"
 
 
 @pytest.mark.asyncio
@@ -268,6 +269,47 @@ def response_json(raw, reason="stop", tool_calls=None):
         message["tool_calls"] = tool_calls
     return {"id": "test", "object": "chat.completion", "created": 0, "model": "test",
             "choices": [{"index": 0, "message": message, "finish_reason": reason}]}
+
+
+@pytest.mark.asyncio
+async def test_vue_initial_rewrite_thinking_is_request_scoped(enabled):
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json=response_json(brief().model_dump_json()))
+
+    cfg = enabled.model_copy(update={"vue_initial_rewrite_thinking": "disabled"})
+    model, http = make_http_model(cfg, handler)
+    async with http:
+        for branch, exists in [("VUE_PROJECT", False), ("VUE_PROJECT", True),
+                               ("MULTI_FILE", False), ("HTML", False)]:
+            context, _ = await prepare(cfg, model, branch=branch, exists=exists)
+            assert context["generationPreparation"]["rewriteStatus"] == "ready"
+        await model.rewrite_requirements({"prompt": "保留图片", "codeGenType": "VUE_PROJECT"})
+    assert len(calls) == 5
+    assert calls[0]["thinking"] == {"type": "disabled"}
+    assert all("thinking" not in call for call in calls[1:])
+    assert all(call["max_completion_tokens"] == cfg.prompt_rewrite_max_tokens for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_vue_initial_rewrite_unsupported_thinking_falls_back_once(enabled):
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {"message": "unsupported thinking"}})
+
+    cfg = enabled.model_copy(update={"vue_initial_rewrite_thinking": "disabled"})
+    model, http = make_http_model(cfg, handler)
+    async with http:
+        context, _ = await prepare(cfg, model, branch="VUE_PROJECT")
+    assert len(calls) == 1
+    assert calls[0]["thinking"] == {"type": "disabled"}
+    assert context["prompt"] == "保留图片"
+    assert context["generationPreparation"]["rewriteStatus"] == "fallback"
+    assert context["generationPreparation"]["brief"] is None
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 
 
@@ -84,7 +85,17 @@ class BudgetLedger:
                 json.dump(self._data, output, ensure_ascii=True)
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(temporary, self.path)
+            # Windows 上短暂占用会拒绝替换。只重试同一份已刷盘文件，不重新预占或重发上游请求。
+            delays = (0, 0.01, 0.03, 0.06)
+            for attempt, delay in enumerate(delays, start=1):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    os.replace(temporary, self.path)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == len(delays):
+                        raise
         except Exception:
             self._unavailable = True
             raise RuntimeError("acceptance ledger write failed") from None

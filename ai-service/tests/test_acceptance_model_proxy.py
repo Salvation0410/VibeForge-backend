@@ -429,3 +429,60 @@ def test_client_shutdown_failure_does_not_escape_and_releases_ledger(tmp_path, c
         assert reopened.snapshot()["used"] == 0
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("status", ["reserved", "completed"])
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_transient_windows_replace_failure_never_repeats_request(tmp_path, monkeypatch, status, winerror):
+    calls = []
+
+    def handler(request):
+        # 发送时必须已经落盘，完成状态写入的重试不能重发请求。
+        assert json.loads(ledger.path.read_text())["last_status"] == "reserved"
+        calls.append(request)
+        return httpx.Response(200, stream=TrackedStream((b"{}",)))
+
+    ledger, app = setup_proxy(tmp_path, handler, max_calls=1)
+    replace = proxy.os.replace
+    attempts = []
+
+    def busy(src, dst):
+        if dst == ledger.path and json.loads(src.read_text())["last_status"] == status:
+            attempts.append(src)
+            if len(attempts) <= 2:
+                error = PermissionError()
+                error.winerror = winerror
+                raise error
+        replace(src, dst)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(proxy.os, "replace", busy)
+        assert client.post("/v1/chat/completions", headers=AUTH, json={}).status_code == 200
+        assert client.post("/v1/chat/completions", headers=AUTH, json={}).status_code == 429
+    assert len(calls) == 1 and len(attempts) == 3
+    recovered = proxy.BudgetLedger(ledger.path, 1)
+    try:
+        assert not recovered.reserve()
+        assert recovered.snapshot()["last_status"] == "completed"
+    finally:
+        recovered.close()
+
+
+@pytest.mark.parametrize("winerror,expected", [(5, 4), (112, 1), (None, 1)])
+def test_persistent_replace_failure_stays_closed(tmp_path, monkeypatch, winerror, expected):
+    calls, attempts = [], []
+    ledger, app = setup_proxy(tmp_path, calls.append, max_calls=None)
+
+    def blocked(src, dst):
+        attempts.append(dst)
+        error = PermissionError()
+        error.winerror = winerror
+        raise error
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(proxy.os, "replace", blocked)
+        for _ in range(2):
+            assert client.post("/v1/chat/completions", headers=AUTH, json={}).status_code == 503
+        assert not ledger.snapshot()["available"]
+    assert not calls and len(attempts) == expected
+    assert json.loads(ledger.path.read_text())["used"] == 0

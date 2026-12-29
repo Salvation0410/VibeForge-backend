@@ -89,15 +89,22 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `AI_SERVICE_MODEL_MAX_TOKENS` | `8192` | 路由、质量审查、客服等普通模型调用的输出额度 |
+| `AI_SERVICE_VUE_REVIEW_MAX_TOKENS` | 未设置 | 正式 Vue 单审查及同候选格式纠偏专用。缺省继承普通额度，显式值须为正整数 |
 | `AI_SERVICE_GENERATION_MAX_TOKENS` | `40960` | HTML/MULTI_FILE/VUE_PROJECT 生成与修复输出额度，含静态文本流 |
 | `AI_SERVICE_MODEL_CONTEXT_WINDOW_TOKENS` | `65536` | 上下文窗口，需匹配供应商能力 |
 | `AI_SERVICE_INPUT_REVIEW_ENABLED` | `true` | 输入语义审核 |
+| `AI_SERVICE_INPUT_REVIEW_TIMEOUT_SECONDS` | `15` | 每次语义审核的本地等待上限（秒） |
+| `AI_SERVICE_INPUT_REVIEW_MAX_RETRIES` | `1` | 语义审核不可用时的额外尝试次数，拒绝和澄清不重试 |
 | `AI_SERVICE_PROMPT_REWRITE_ENABLED` | `true` | 辅助整理需求，保留原始输入 |
+| `AI_SERVICE_PROMPT_REWRITE_MAX_TOKENS` | `1500` | 三类需求整理共用，范围 128–4096。部分模型推理与正文共享额度 |
+| `AI_SERVICE_VUE_INITIAL_REWRITE_THINKING` | `default` | 默认不发扩展。仅确认供应商兼容后可选 `disabled`，只对 Vue create 需求整理发送 `thinking.type=disabled`。供应商可能忽略或拒绝，调用失败沿原降级且不重发。保留原文引用校验、15 秒默认超时和硬预算，不影响输入审核、生成、修复、审查及其他类型 |
 | `AI_SERVICE_FRONTEND_SKILLS_ENABLED` | `true` | 内置前端生成规则 |
 | `AI_SERVICE_MAX_REPAIR_ATTEMPTS` | `3` | 最大自动修复次数 |
 | `AI_SERVICE_VUE_MAX_TOOL_CALLS` | `80` | Vue 生成与修复共用，范围 1–120，已有环境显式配置优先 |
 | `AI_SERVICE_VUE_EXPLICIT_EDIT_ENABLED` | `true` | 已有 Vue 严格中文逐文件替换，在审查通过后独立核验 |
 | `AI_SERVICE_VUE_MODIFY_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式已有 Vue 普通修改生成 |
+| `AI_SERVICE_VUE_INITIAL_RESPONSE_FORMAT` | `text` | 供应商支持时可选 `json_object`，限正式 Vue 首建的规划及写文件阶段 |
+| `AI_SERVICE_VUE_INITIAL_HISTORY_GUARD` | `false` | 仅正式 Vue 首建。在本阶段计划已确认写齐、配图就绪且还有修复机会时，连续 12 次同路径同全文历史重读可在完整纯读批次末交回原构建和审查。含省略补读，可能提前结束必要核对。新信息、写入和不完整读取打断计数，工具照常扣减，原可见重读和额度预留优先。关闭可恢复原策略 |
 | `AI_SERVICE_MULTI_AGENT_REVIEW_ENABLED` | `false` | Vue 多角色审查 |
 | `AI_SERVICE_CHECKPOINT_ENABLED` | `true` | 工作流状态持久化 |
 | `AI_SERVICE_CHECKPOINT_REQUIRED` | `false` | checkpoint 不可用时是否阻止执行 |
@@ -119,13 +126,19 @@ Invoke-RestMethod http://localhost:8000/health/ready
 
 “未成功写入就切换活动工作集”使用定向固定反馈：下一轮省略repairPlan和completedIssueIndex，在repairWork.activePlan.files内继续必要读取及最小有效写入。活动计划持续生效，普通后续轮次无需重报；不得用无效写入换取换集资格。TOOL_OUTSIDE_WORKSET也使用定向固定反馈：仅按已接受活动工作集的成功写入状态选择文本，明确allowedFiles是建计划候选清单、工具只能操作activePlan.files。写前沿用原计划完成必要读写；写后可按原协议单独声明当前项待验证，或显式为同一问题换集且同批工具须匹配新计划。被拒响应中的新计划不能重置判断依据，反馈不回显路径、参数或源码。其他拒绝沿原通用反馈，计划比较和全部门禁不变，仍只共享两次格式纠偏；提示不保证真实模型收敛。
 
+输入语义审核日志按本地尝试记录 `attempt` 和 `elapsed_ms`。失败时 `DEADLINE` 表示本层计时器到期，`UPSTREAM_TIMEOUT` 表示本层到期前捕获 TimeoutError，`INVALID_RESULT` 表示 Pydantic 校验失败，其他异常（含 SDK 包装错误）归入 `CALL_ERROR`。日志不包含审核原文或异常正文。耗时覆盖整个调用及结果校验，无法单独推算模型执行时间。一次尝试可能包含 SDK 内部重试。
+
+正式 Vue 单审查可独立设置 `AI_SERVICE_VUE_REVIEW_MAX_TOKENS`，与同候选格式纠偏共用。默认窗口下预留 8192 或 16384 时，扣除协议后可供输入预算检查的空间分别为 53248、45056。推理也可能耗尽输出额度。截断仍报错，输入超限在发送前拒绝。删除该覆盖并重启服务可恢复继承普通额度。首建的 `AI_SERVICE_VUE_INITIAL_RESPONSE_FORMAT` 与审查格式分别生效，供应商须支持对应模式，回退首建可显式设为 `text` 后重启。
+
 生成/修复通过请求级参数覆盖输出额度，不改变共享模型客户端的普通额度；输入审核固定 1024，辅助重写沿用独立配置。配置与每次完整消息预算检查均预留对应输出额度。默认上下文仍为 65536、协议预留 4096，因此生成消息的保守输入空间为 20480；本地扩容值不是默认。供应商必须支持 40960，不自动降额或切模型，工具历史基础上限为 24 KiB，已有 Vue 修改中关联读取的例外见下文。
 
 正式修复在阶段已成功写入、无待写文件且配图满足的完整批次末判断预算：若仍有后续修复机会，剩余共享工具不多于 12 时以 `NEXT_REPAIR_RESERVE` 交回验证；末轮沿用不多于 4 的 `LOW_TOOL_BUDGET`。不截断同批工具，跨过阈值时可能少于 12；旧状态缺少轮次按末轮处理。总额度为80、默认修复三次，不保证下一轮额度足够，也可能提前消耗一次验证机会。
 
+首建格式开关独立于已有工程和审查开关。仅在原始产物明确不存在、携带正式依赖投影且阶段为 `plan_files` 或 `write_files` 时请求指定格式。收尾空工具数组仍需合法 JSON。供应商拒绝不自动降级，空正文、前置说明和错误结构仍走严格校验。修复、兼容入口、静态生成和工具额度不变。更改后重启服务。
+
 正式已有Vue应用的普通修改（vue_agent且原始currentArtifact.exists显式为true）也复用成功写入后的预算交验：连续三个完整成功纯读批次，或剩余共享工具达到原12次下一修复预留阈值时，在同批工具全部执行、无待写文件且配图满足后交回构建与审查；无后续修复机会或旧状态缺轮次用4次。原始基线不会因本次写入改变，首次生成及legacy入口不启用。复用阶段私有成功写入标记和批次计数，恢复保留、旧字段保守；普通修改不新增写前READ_STALLED、repairPlan或写后快照扫描。交验不等于成功，可能提前消耗修复机会；保持80工具/三次修复及原公共协议。
 
-已有项目长链路修改默认共享 80 次工具，下一修复预留仍为 12 次。按完整批次交验，实际位置可跨过第 68 次。可用 `AI_SERVICE_VUE_MAX_TOOL_CALLS=100` 或 `120` 给长任务留出更多工具额度，可能增加调用成本、耗时和上下文压力。JSON 模式仍使用本地严格解析、批次限制与格式纠偏，不影响首次生成、修复或审查。供应商不支持时不会自动降级。更改配置需重启 Python 服务。
+已有项目长链路修改默认共享 80 次工具，下一修复预留仍为 12 次。按完整批次交验，实际位置可跨过第 68 次。可用 `AI_SERVICE_VUE_MAX_TOOL_CALLS=100` 或 `120` 给长任务留出更多工具额度，可能增加调用成本、耗时和上下文压力。普通修改的 JSON 模式仍使用本地严格解析、批次限制与格式纠偏，不影响首次生成、修复或审查。供应商不支持时不会自动降级。更改配置需重启 Python 服务。
 
 明确替换要求 Spring 同步支持 `vue_target_digests`。以下请求会对编号 01 至 48 的文件执行字面替换核验。
 

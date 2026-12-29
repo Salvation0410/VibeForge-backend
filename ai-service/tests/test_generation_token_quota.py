@@ -92,3 +92,80 @@ async def test_generation_quota_can_be_explicitly_overridden(monkeypatch):
     model = quota_model(monkeypatch, generation_max_tokens=20000)
     await model.generate("HTML", {})
     assert model._client.requests == [{"max_tokens": 20000}]
+
+
+@pytest.mark.asyncio
+async def test_vue_single_review_quota_isolated_and_reused_on_format_retry(monkeypatch):
+    model = quota_model(monkeypatch, vue_review_max_tokens=16384, vue_review_response_format="json_object")
+    client = model._client
+    send = client.ainvoke
+
+    async def respond(messages, **options):
+        client.content = '{"verdict":"PASS","issues":[]}' if client.requests else "错误格式"
+        return await send(messages, **options)
+
+    client.ainvoke = respond
+    await model.review("同一快照", {"codeGenType": "VUE_PROJECT"})
+    assert client.requests == [{"max_tokens": 16384, "response_format": {"type": "json_object"}}] * 2
+    await model.review("静态页面", {"codeGenType": "HTML"})
+    assert client.requests[-1] == {}
+    assert client.options["max_tokens"] == 8192
+
+
+@pytest.mark.asyncio
+async def test_vue_review_checks_actual_reserved_output_before_sending(monkeypatch):
+    model = quota_model(monkeypatch, vue_review_max_tokens=50000, model_context_window_tokens=65536)
+    with pytest.raises(InputReviewError, match="INPUT_CONTEXT_BUDGET_EXCEEDED"):
+        await model.review("x" * 12000, {"codeGenType": "VUE_PROJECT"})
+    assert model._client.requests == []
+
+
+@pytest.mark.parametrize("limit", [0, -1, 61440])
+def test_vue_review_rejects_incompatible_quota(limit):
+    with pytest.raises(ValidationError):
+        quota_settings(vue_review_max_tokens=limit, model_context_window_tokens=65536)
+
+
+@pytest.mark.asyncio
+async def test_vue_review_length_is_not_a_format_retry(monkeypatch):
+    from ai_service.models.single_quality_review import SingleReviewOutputError
+
+    model = quota_model(monkeypatch, vue_review_max_tokens=16384)
+
+    async def truncated(messages, **options):
+        # 真实失败中全部额度用于推理，空正文不能被解释成审核通过。
+        model._client.requests.append(options)
+        return SimpleNamespace(content="", response_metadata={"finish_reason": "length"}, usage_metadata={})
+
+    model._client.ainvoke = truncated
+    with pytest.raises(SingleReviewOutputError) as error:
+        await model.review("快照", {"codeGenType": "VUE_PROJECT"})
+    assert error.value.output_reason == "INCOMPLETE"
+    assert model._client.requests == [{"max_tokens": 16384}]
+
+
+@pytest.mark.asyncio
+async def test_vue_review_inherits_custom_client_limit_without_override(monkeypatch):
+    monkeypatch.delenv("AI_SERVICE_VUE_REVIEW_MAX_TOKENS", raising=False)
+    model = quota_model(monkeypatch, model_max_tokens=10000, vue_review_response_format="text")
+    model._client.content = '{"verdict":"PASS","issues":[]}'
+    await model.review("同一快照", {"codeGenType": "VUE_PROJECT"})
+    assert model._client.requests == [{}]
+    assert model._client.options["max_tokens"] == 10000
+
+
+@pytest.mark.asyncio
+async def test_json_review_sdk_length_is_incomplete_without_retry(monkeypatch):
+    from openai import LengthFinishReasonError
+    from ai_service.models.single_quality_review import SingleReviewOutputError
+
+    model = quota_model(monkeypatch, vue_review_response_format="json_object")
+
+    async def truncated(messages, **options):
+        model._client.requests.append(options)
+        raise LengthFinishReasonError(completion=SimpleNamespace(usage=None))
+
+    model._client.ainvoke = truncated
+    with pytest.raises(SingleReviewOutputError, match="QUALITY_REVIEW_INCOMPLETE"):
+        await model.review("快照", {"codeGenType": "VUE_PROJECT"})
+    assert model._client.requests == [{"response_format": {"type": "json_object"}}]
