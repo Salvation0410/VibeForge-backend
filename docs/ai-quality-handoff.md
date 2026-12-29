@@ -6,11 +6,11 @@
 
 | 项目 | 当前记录 |
 |---|---|
-| 最近更新 | 2026-12-29，效果优化 B6 完成阶段 B 样本验收，C 未启动 |
+| 最近更新 | 2026-12-29，[阶段 C 浏览器回归、失败样本与成本](vue-functional-regression-20261229.md) |
 | 起始基线 | 后端仓库 `dev@ca9ccd0`，交接分支 `codex/ai-quality-handoff` |
-| 当前进度 | 四个治理阶段已验收 4/4。A、B 已按样本验收。B6 独立五题两组均 5/5 完成。本机首建 JSON、单审查 text 16384、Vue 首建摘要 1500 且关闭摘要推理，历史保护关闭。开发组仍有三例审查截断。 |
-| 下一项 | **C 验证实际功能** 从 R15 的 Playwright 回归开始，保留历史失败。B6 未启动 C。继续跟踪首审截断及写齐后长链读取。 |
-| 未决事项 | PR #3–6 已合入 dev。首建有格式失败和审查截断。text 有格式失败，自由文本存在源数据未改而复审和浏览器均通过的反例。读书清单浏览器未验。 |
+| 当前进度 | 治理 4/4，A、B 已按样本验收。B 经 PR #7 合入 dev（2e4fb9d）。C1–C6 固定门禁 38/38，C7 历史回放完成。历史保护仍关闭。 |
+| 下一项 | C7 新提示的真实效果待验。取得阶段 C 专项调用授权后按[专项入口](vue-functional-regression-20261229.md#下一步)复验四分店并核对源记录，再测独立题。 |
+| 未决事项 | PR #3–7 已合入 dev。保留首建格式失败、审查截断、长链重读、源数据未改却复审及浏览器通过的反例。读书清单浏览器未验。 |
 | 后续顺序 | 1 质量基础 → 2 工作流状态 → 3 历史回归 → 4 自动门禁 → A 降低重复读取 → B 提高首次成功率 → C 验证实际功能 |
 
 用户要求按顺序推进。每轮可以完成一项或多项，前一阶段验收有证据后再进入下一阶段。新会话先读 [仓库协作规则](../AGENTS.md) 和本页，核对实际分支、最近提交及工作区。若交接分支尚未合入目标分支，保留其依赖关系，避免从缺少本页的旧基线重新开始。按仓库规则为本轮建独立分支。
@@ -123,7 +123,7 @@ codex/vue-target-evidence 基于 02ee36e。两次 36 家实验都在第 69 次�
 | R11 | 必填属性遗漏 | VueComponentContractCheckTest.realNodeAndInstalledCompilerRejectThenAcceptHandwrittenComponents |
 | R12 | 事件名称与参数错接，区分硬错误和审查建议 | VueEventCheckTest.parsesStrictFailureAndNonBlockingAdvisories、payloadAdvisoryRemainsSuccessfulAndProjectsOnlyFixedEvidence，另跑 scripts/tests/vue-event-*.test.cjs |
 | R13–R14 | 13 配图意图误判，14 需求整理覆盖原文 | `test_vue_image_policy.py`、generation preparation 相关测试 |
-| R15 | 构建及审查通过但筛选没有改变列表 | C 阶段待执行。固定订单页初始 A 已付、B 待付、C 已付，点“已付”仅显示 A、C，切回“全部”恢复 A、B、C。只变按钮颜色的反例须失败。 |
+| R15 | 构建及审查通过但筛选没有改变列表 | [固定正反例](../scripts/quality/browser/functional.test.cjs) 双宽 4/4。A 已付、B 待付、C 已付，已付只余 A、C，全部恢复三行。仅按钮变色时检测出 B 仍在。 |
 
 ### 4. 建立统一自动化门禁
 
@@ -138,7 +138,8 @@ codex/vue-target-evidence 基于 02ee36e。两次 36 家实验都在第 69 次�
 
 - [x] **A 降低重复读取** 已按路径记录总工具数、首次写入前调用、可见重复和省略补读，核对[历史投影对照](vue-history-capacity-20261228.md)与[预算、失败及成本](vue-format-comparison-20261229.md)。未证明所有请求均能降本。
 - [x] **B 提高首次生成成功率** 已核对文件规划、依赖、导出、Props、Emits 和共享数据结构，见[逐轮证据与独立验收](vue-first-generation-quality-20261229.md)。仍存在审查截断和补读。
-- [ ] **C 验证实际功能** 用 Playwright 固化 R15，再覆盖搜索、删除、表单、导航、统计和移动端。按实际可见结果断言，记录失败样本。HTTP 200、构建通过或 Reviewer PASS 均不足以证明交互正确。
+- [x] **C 验证实际功能** Playwright 固化 R15、搜索、删除、表单、导航、统计和移动端，完成历史真实工程回放及失败记录。HTTP 200、构建通过或 Reviewer PASS 均不足以证明交互正确。
+- [ ] **C7 新提示效果** 真实模型按明确额度另验，不能用离线消息断言或旧工程回放代替。
 
 ### A 的首轮离线基线（2026-12-28）
 
@@ -268,3 +269,11 @@ codex/vue-first-generation-quality 从 e6aa688 继续。详见[对照、失败�
 固定 v3 后通过 tmp/phaseB/new6.ps1 交替串行对照，首建、首审、无修复、实际完成两组均 5/5，摘要有效 0→5，累计主图 430.41→409.68 秒，854472→922367 Token。两组各有一次长链读取。结合开发组结果在本机仅关闭 Vue 首建整理推理，保留只读属性。8000 重启后 live/ready 均 200，8124 已关闭。未测试外部 SSE，未启动 C。
 
 B6 合计 26 工程，26 首建通过，23 首审并零修复完成。三例首审 16384 全推理截断，未产生正式修复。Spring 逐文件 255 份、Chrome 双宽度 52 次操作通过，失败诊断未计入完成。含单阶段探针 402 预占、401 用量、已知 3711249 Token。运行 tmp/phaseB/b6reviewgate.ps1 和 b6finalext.ps1，落地后 after6reviewgate.ps1 与 after6finalext.ps1 复跑。两次统一门禁均通过 Python 161、Node 85、Java 29，含真实 PostgreSQL 扩展各 1902 通过及两条依赖警告。下一项为 C 的 R15。保留未见功能风险及历史超时、格式失败、审查截断和补读反例。
+
+## 2026-12-29 · C 浏览器回归和历史工程诊断
+
+codex/vue-functional-regression 从 PR #7 合并点 2e4fb9d 开始。7f9f219 固化 R15，ce04872 接入固定回归，e9c5beb 增加隔离回放，23400c4 更新审查和托管修复提示。见[专项记录](vue-functional-regression-20261229.md)。
+
+阶段 A 四分店复审通过却只在消费端覆盖，历史源记录 0/4，本轮筛选仍双宽通过。为避免仅凭按钮或展示判定完成，提示要求核对过滤后的实际集合、重置结果与指定数据源，托管修复在允许范围内优先考虑对应源文件。消息测试从 1/3 到 3/3，未证明模型实际改善。B6 开发子集双宽 12/12，仍保留三次审查截断失败。B6 历史独立五题两组双宽 20/20。未手改产物，未新增真实模型调用。
+
+python scripts/quality/check.py 通过 Python 161、Node 85、Java 29、浏览器 38。临时指定不存在的浏览器目录返回 1。扩展组含 PostgreSQL 1905 通过，两条依赖警告。回放命令为 node scripts/quality/browser/replay.cjs 分别传入 tmp/phaseC 下 a.json、dev.json、runs.json。未测远端 CI、真实新生成、完整 SSE 预览与部署。下一步按专项记录取得调用授权后验证实际修复效果。
