@@ -260,9 +260,11 @@ Vue 生成与两种修复提示要求核对页面 ID、父子标题和 ARIA 引�
 
 ### Vue 工作流质量检查
 
-仓库根目录执行 `python scripts/quality/check.py` 复现 PR 的两组检查。可追加 `python` 只跑锁文件、静态检查、历史回归及工具协议，或追加 `contracts` 只跑 Java 和 Node。后者使用 JDK 21、Maven、Node 22 及 npm，在 `scripts/quality` 安装锁定的测试编译器，需支持目录联接。初次安装需要网络，无需启动业务服务、数据库或配置模型密钥。
+仓库根目录执行 `python scripts/quality/check.py` 复现 PR 的三组检查。可追加 `python` 只跑锁文件、静态检查、历史回归及工具协议，或追加 `contracts` 只跑 Java 和 Node。后者使用 JDK 21、Maven、Node 22 及 npm，在 `scripts/quality` 安装锁定的测试依赖，需支持目录联接。初次安装需要网络，无需启动业务服务、数据库或配置模型密钥。
 
-检查失败时定位输出中最后一条命令。核心用例意外跳过也会失败。PR 的 AI quality 工作流使用相同入口，不包含全量测试、真实 PostgreSQL、独立前端或浏览器验收。
+首次运行完整检查前，在仓库根目录执行 `npm ci --prefix scripts/quality --ignore-scripts` 和 `node scripts/quality/node_modules/playwright/cli.js install chromium --only-shell`。安装后可用 `python scripts/quality/check.py browser` 单独离线执行固定页面正反例。缺少浏览器会报错。PR 不运行历史产物、真实模型、全量测试、真实 PostgreSQL 或独立前端。详见[阶段 C](../docs/vue-functional-regression-20261229.md)。
+
+Vue 单审查和多角色审查提示要求沿可见源码推演筛选前后与重置后的列表，区分用户明确要求的源数据修改与展示变化。声明 writeFiles 的托管修复在对应问题中优先考虑允许范围内的源文件。提示不会扩大读取范围、增加工具预算或自动核验源记录。生产请求不启动 Playwright。
 
 在本目录使用 Python 3.12、uv 和本机 Node.js。首次执行 `uv sync --frozen` 安装锁定的开发工具。
 Pyright basic 和 Ruff 默认只检查 `pyproject.toml` 列出的五个模块（Vue 工具循环、可见读取、上下文、子图及其状态定义）。

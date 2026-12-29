@@ -25,6 +25,7 @@ PATCH_LEGACY_SELECT = 'stage=select 只返回 {"readFiles":["src/App.vue"]}，�
 PATCH_SCOPED_INSTRUCTIONS = """
 select 只返回 {"readFiles":["src/App.vue"],"writeFiles":["src/App.vue"]}。
 writeFiles 必须是 readFiles 中一至两个独立的必要写目标；其他读取仅作参考。
+当前问题涉及用户明确要求的源数据修改时，在允许范围内优先选择对应源文件，不用消费端覆盖代替源记录修改。仅改展示时保留源值。
 读取数加写目标数不得超过 remainingToolCalls；选择能完整处理当前问题的最小集合。
 patch 必须为每个已选 writeFiles 产生有效修改，不得加入、替换或遗漏写目标。
 不要机械删除必要的补丁或把只读文件改为写目标以凑数，也不要声称部分修改已完整解决问题。

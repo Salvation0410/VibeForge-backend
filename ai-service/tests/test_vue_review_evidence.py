@@ -11,6 +11,34 @@ from test_openai_compatible import model_with_response
 from ai_service.prompts.review import VUE_REVIEW_EVIDENCE_INSTRUCTIONS, quality_review_system_prompt
 
 
+async def test_review_distinguishes_requested_source_edit_from_consumer_override():
+    # 重现分店题的结构。即使筛选结果为空，源记录仍然是营业状态。
+    snapshot = json.dumps({"truncated": False, "files": [
+        {"path": "src/data.js", "content": "export const rows = [{open:true}]"},
+        {"path": "src/App.vue", "content": "const list = rows.map(x => ({...x, open:false}))"},
+    ]})
+    model = model_with_response('{"verdict":"PASS","issues":[]}')
+    await model.review(snapshot, {"codeGenType": "VUE_PROJECT", "prompt": "把分店源数据改为停业并修正营业筛选"})
+    system, human = model._client.messages
+    assert "仅在消费端覆盖" in system.content
+    assert "只要求展示变化" in system.content
+    assert "切换前、筛选后和重置后" in system.content
+    assert json.loads(human.content)["artifact"] == snapshot
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+async def test_source_target_hint_only_for_scoped_patch(scoped):
+    selection = {"readFiles": ["src/data.js"]}
+    request = {"stage": "select", "allowedFiles": ["src/data.js", "src/App.vue"]}
+    if scoped:
+        request["writeFiles"] = []
+        selection["writeFiles"] = ["src/data.js"]
+    model = model_with_response(json.dumps(selection))
+    turn = await model.repair_patch({"repairPatch": request, "prompt": "把分店源数据改为停业"})
+    assert ("优先选择对应源文件" in model._client.messages[0].content) is scoped
+    assert turn.repair_patch == selection
+
+
 async def test_vue_review_discards_generation_history_without_losing_edit_constraints():
     context = {
         "codeGenType": "VUE_PROJECT", "prompt": "只调整标题颜色",
