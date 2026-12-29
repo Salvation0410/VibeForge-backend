@@ -100,3 +100,47 @@ def test_pending_edits_never_promotes_unknown_or_incorrect_writes():
     for verdict in ("unknown", "diverged", "other"):
         with pytest.raises(ValueError):
             pending_edits({"src/a.js": "unchanged", "src/b.js": verdict})
+
+
+async def test_batch_reuses_only_current_snapshot_and_rechecks_after_repair():
+    from hashlib import sha256
+
+    paths = [f"src/b{i}.js" for i in range(36)]
+    files = dict.fromkeys(paths, "旧")
+    requests = []
+
+    async def batch(names):
+        requests.append(names)
+        return {"files": [{"path": p, "sha256": sha256(files[p].encode()).hexdigest()} for p in names]}
+
+    targets = await capture_targets(dict.fromkeys(paths, ("旧", "新")), batch=batch)
+    files.update(dict.fromkeys(paths[:34], "新"))
+    snapshot = {"files": [{"path": p, "content": "新", "truncated": False} for p in paths[:20]]}
+    assert pending_edits(await evaluate_targets(targets, snapshot, batch=batch)) == paths[34:]
+    files.update(dict.fromkeys(paths[34:], "新"))
+    assert not pending_edits(await evaluate_targets(targets, snapshot, batch=batch))
+    assert requests == [paths, paths[20:], paths[20:]]
+    assert await capture_targets({}, batch=batch) == ()
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("invalid", ["missing", "reordered", "duplicate", "malformed", "cancelled"])
+async def test_batch_does_not_accept_partial_or_ambiguous_evidence(invalid):
+    from hashlib import sha256
+
+    async def batch(paths):
+        items = [{"path": p, "sha256": sha256(b"a").hexdigest()} for p in paths]
+        if invalid == "cancelled":
+            raise asyncio.CancelledError
+        if invalid == "missing":
+            items.pop()
+        if invalid == "reordered":
+            items.reverse()
+        if invalid == "duplicate":
+            items[1] = items[0]
+        if invalid == "malformed":
+            items[0]["sha256"] = "?"
+        return {"files": items}
+
+    with pytest.raises(asyncio.CancelledError if invalid == "cancelled" else ValueError):
+        await capture_targets(dict.fromkeys(["src/a.js", "src/b.js"], ("a", "b")), batch=batch)
