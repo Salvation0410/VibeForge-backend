@@ -84,6 +84,19 @@ public class VueSourceSnapshotReader {
 
     /** 仅核对调用方明确指定的文件。逐个读取，不能作为整批原子快照。 */
     public Map<String, Object> targetDigests(long appId, List<?> paths) {
+        return targetDigests(appId, paths, null, null);
+    }
+
+    /** 仅在内存中对同一次读取的全文做字面替换。禁止从模型生成的补丁推断期望值。 */
+    public Map<String, Object> replacementDigests(long appId, List<?> paths, String before, String after) {
+        if (before.isBlank() || after.isBlank() || before.length() > 128 || after.length() > 128
+                || before.contains(after) || after.contains(before)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标替换文本不明确");
+        }
+        return targetDigests(appId, paths, before, after);
+    }
+
+    private Map<String, Object> targetDigests(long appId, List<?> paths, String before, String after) {
         if (paths.isEmpty() || paths.size() > 48) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标数量非法");
         }
@@ -118,8 +131,19 @@ public class VueSourceSnapshotReader {
             SourceFile source = readSource(root, file);
             // 截断文本不能代表文件全文，任一目标不可核验时整批失败。
             if (source.truncated()) throw readFailure();
-            byte[] bytes = source.content().getBytes(StandardCharsets.UTF_8);
-            files.add(Map.of("path", name, "sha256", HexFormat.of().formatHex(digest.digest(bytes))));
+            String content = source.content();
+            String actual = HexFormat.of().formatHex(digest.digest(content.getBytes(StandardCharsets.UTF_8)));
+            if (before == null) {
+                files.add(Map.of("path", name, "sha256", actual));
+                continue;
+            }
+            String expected = content.replace(before, after);
+            // 旧值和新值都不存在时无法证明已满足。跨替换边界再次形成旧值也不自动补做。
+            if (expected.length() > MAX_FILE_CHARS || !expected.contains(after) || expected.contains(before)) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "无法确认精确替换目标");
+            }
+            String projected = HexFormat.of().formatHex(digest.digest(expected.getBytes(StandardCharsets.UTF_8)));
+            files.add(Map.of("path", name, "sha256", actual, "expectedSha256", projected));
         }
         return Map.of("files", files);
     }

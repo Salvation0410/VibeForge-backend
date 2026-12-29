@@ -93,9 +93,18 @@ public class InternalAiToolsController {
         }
         if (tool == InternalAiTool.VUE_TARGET_DIGESTS) {
             // 候选可能已被后续批次覆盖，不能复用幂等缓存里的旧摘要。
-            if (arguments.size() != 2 || !"VUE_PROJECT".equals(arguments.get("codeGenType"))
+            if (!"VUE_PROJECT".equals(arguments.get("codeGenType"))
                     || !(arguments.get("paths") instanceof java.util.List<?> paths)) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标摘要参数非法");
+            }
+            if (arguments.size() == 3 && arguments.get("replacement") instanceof Map<?, ?> edit
+                    && edit.size() == 2 && edit.get("before") instanceof String before
+                    && edit.get("after") instanceof String after) {
+                return ResultUtils.success(vueSourceSnapshotReader.replacementDigests(
+                        request.appId(), paths, before, after));
+            }
+            if (arguments.size() != 2) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "目标替换参数非法");
             }
             return ResultUtils.success(vueSourceSnapshotReader.targetDigests(request.appId(), paths));
         }

@@ -36,6 +36,26 @@ class VueSourceSnapshotReaderTest {
     }
 
     @Test
+    void replacementProjectsAllOccurrencesWithoutChangingOriginal() throws Exception {
+        var reader = reader(tempDir);
+        String name = "src/a.js";
+        write(name, "旧 旧\r\n");
+        write("src/b.js", "新 新\r\n");
+        var paths = List.of(name, "src/b.js");
+        var projected = files(reader.replacementDigests(42L, paths, "旧", "新"));
+        var original = files(reader.targetDigests(42L, paths));
+        assertEquals(original.get(0).get("sha256"), projected.get(0).get("sha256"));
+        for (var item : projected) {
+            assertEquals(original.get(1).get("sha256"), item.get("expectedSha256"));
+        }
+        assertEquals("旧 旧\r\n", Files.readString(tempDir.resolve(name)));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "甲", "乙"));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "旧", "旧新"));
+        write(name, "旧".repeat(7000));
+        assertThrows(BusinessException.class, () -> reader.replacementDigests(42L, paths, "旧", "新版"));
+    }
+
+    @Test
     void digestsTrackCompleteCurrentFilesOnly() throws Exception {
         var reader = reader(tempDir);
         String name = "src/a.js";

@@ -381,6 +381,12 @@ class InternalAiToolsControllerTest {
         when(reader.targetDigests(42L, paths)).thenReturn(expected);
         assertEquals(expected, invokeTool(controller, "vue_target_digests",
                 Map.of("codeGenType", "VUE_PROJECT", "paths", paths)));
+        when(reader.replacementDigests(42L, paths, "旧", "新")).thenReturn(expected);
+        assertEquals(expected, invokeTool(controller, "vue_target_digests",
+                Map.of("codeGenType", "VUE_PROJECT", "paths", paths,
+                        "replacement", Map.of("before", "旧", "after", "新"))));
+        assertThrows(BusinessException.class, () -> invokeTool(controller, "vue_target_digests",
+                Map.of("codeGenType", "VUE_PROJECT", "paths", paths, "replacement", Map.of("before", "旧"))));
         assertThrows(BusinessException.class, () -> invokeTool(controller, "vue_target_digests",
                 Map.of("codeGenType", "HTML", "paths", paths)));
         verifyNoInteractions(cache);
