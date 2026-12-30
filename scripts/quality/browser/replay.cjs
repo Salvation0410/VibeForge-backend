@@ -1,8 +1,8 @@
-// 只回放 阶段 B 合成题的静态构建产物。清单由本机操作者提供，不让页面指定文件路径。
+// 只回放指定合成题的静态构建产物。清单由本机操作者提供，不让页面指定文件路径。
 const fs = require('node:fs')
 const path = require('node:path')
 const { chromium, visit, fit, expect } = require('./session.cjs')
-const checks = { ...require('./v3.cjs'), ...require('./development.cjs') }
+const checks = { ...require('./v3.cjs'), ...require('./development.cjs'), ...require('./c7.cjs') }
 
 function resources(root) {
   const result = new Map()
@@ -48,7 +48,7 @@ async function main() {
           console.log(group,name,width,'PASS')
         } catch (error) {
           // 仅记录固定动作和本地测试行号，避免输出页面正文或产物路径。
-          const line = error.stack?.match(/(?:v3|development)\.cjs:(\d+)/)?.[1]
+          const line = error.stack?.match(/(?:v3|development|c7)\.cjs:(\d+)/)?.[1]
           console.error(group,name,width,'FAIL',step,error.name,line || '-')
           process.exitCode = 1
         }
