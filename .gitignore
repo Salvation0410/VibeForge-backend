@@ -3,7 +3,6 @@ application-local.yml
 target/
 tmp/
 /test/
-doc/
 test/
 # 仅公开本轮可复用浏览器探针与测试，其余本地验收脚本继续忽略。
 scripts/*
@@ -19,13 +18,14 @@ sql/
 !sql/
 sql/*
 !sql/alter_customer_service_knowledge_pending_time.sql
-!doc/
-doc/*
-!doc/knowledge-pycharm-debug.md
-!doc/knowledge/
-doc/knowledge/*
-!doc/knowledge/product/
+# 换机同步 Markdown 文档，其他附件保留原白名单。
+/doc/**
+!/doc/**/
+!/doc/**/*.md
 !doc/knowledge/product/**
+/docs/*.zip
+/scripts/quality/playwright-report/
+/scripts/quality/test-results/
 .codex_tmp/
 .understand-anything/
 logs/

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>button[aria-pressed=true] { background: navy; color: white }</style>
+<button>全部</button><button>已付</button>
+<ul aria-label="订单"></ul>
+<script>
+  const orders = ['A 已付', 'B 待付', 'C 已付']
+  function select(filter) {
+    for (const button of document.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.textContent === filter))
+    }
+    const visible = orders.filter(order => filter === '全部' || order.endsWith(filter))
+    document.querySelector('ul').innerHTML = visible.map(order => '<li>' + order + '</li>').join('')
+  }
+  document.querySelectorAll('button').forEach(button => button.onclick = () => select(button.textContent))
+  select('全部')
+</script>

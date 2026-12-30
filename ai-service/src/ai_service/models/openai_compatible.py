@@ -107,11 +107,14 @@ class OpenAICompatibleModel:
             )
 
     async def _invoke(self, messages, *, response_format: Literal["json_object"] | None = None,
-                      generation=False, review_max_tokens: int | None = None):
+                      generation=False, review_max_tokens: int | None = None, disable_review_thinking=False):
         # 预算与供应商请求使用同一覆盖值。未覆盖时仍继承客户端普通额度。
         override = self._output_tokens(True) if generation else review_max_tokens
         self._check_budget(messages, output_tokens=override)
         options = {"max_tokens": override} if override is not None else {}
+        if disable_review_thinking:
+            # 仅当前单审查请求携带供应商扩展，不修改生成和其他审查共用的客户端。
+            options["extra_body"] = {"thinking": {"type": "disabled"}}
         with tracing_context(enabled=False):
             if response_format == "json_object":
                 # 格式只约束本次请求，不能修改共享客户端而污染并发生成调用。
@@ -337,6 +340,8 @@ class OpenAICompatibleModel:
         review_limit = getattr(settings, "vue_review_max_tokens", None) if is_vue else None
         if review_limit is not None:
             kwargs["review_max_tokens"] = review_limit
+        if is_vue and getattr(settings, "vue_review_thinking", "default") == "disabled":
+            kwargs["disable_review_thinking"] = True
         for attempt in (1, 2):
             try:
                 response = await self._invoke(messages, **kwargs)
