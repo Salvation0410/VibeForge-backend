@@ -90,6 +90,7 @@ Invoke-RestMethod http://localhost:8000/health/ready
 | --- | --- | --- |
 | `AI_SERVICE_MODEL_MAX_TOKENS` | `8192` | 路由、质量审查、客服等普通模型调用的输出额度 |
 | `AI_SERVICE_VUE_REVIEW_MAX_TOKENS` | 未设置 | 正式 Vue 单审查及同候选格式纠偏专用。缺省继承普通额度，显式值须为正整数 |
+| `AI_SERVICE_VUE_REVIEW_THINKING` | default | 默认不传推理参数。disabled 仅对正式 Vue 单审查及同候选格式纠偏发送 `thinking.type=disabled`。要求供应商支持，不静默回退，不改变输出额度、截断失败或其他模型调用。关闭推理可能影响判定质量 |
 | `AI_SERVICE_GENERATION_MAX_TOKENS` | `40960` | HTML/MULTI_FILE/VUE_PROJECT 生成与修复输出额度，含静态文本流 |
 | `AI_SERVICE_MODEL_CONTEXT_WINDOW_TOKENS` | `65536` | 上下文窗口，需匹配供应商能力 |
 | `AI_SERVICE_INPUT_REVIEW_ENABLED` | `true` | 输入语义审核 |
@@ -264,7 +265,7 @@ Vue 生成与两种修复提示要求核对页面 ID、父子标题和 ARIA 引�
 
 首次运行完整检查前，在仓库根目录执行 `npm ci --prefix scripts/quality --ignore-scripts` 和 `node scripts/quality/node_modules/playwright/cli.js install chromium --only-shell`。安装后可用 `python scripts/quality/check.py browser` 单独离线执行固定页面正反例。缺少浏览器会报错。PR 不运行历史产物、真实模型、全量测试、真实 PostgreSQL 或独立前端。详见[阶段 C](../docs/vue-functional-regression-20261229.md)。
 
-Vue 单审查和多角色审查提示要求沿可见源码推演筛选前后与重置后的列表，区分用户明确要求的源数据修改与展示变化。声明 writeFiles 的托管修复在对应问题中优先考虑允许范围内的源文件。选择提示明确写目标也计入一至四个读取路径，按需补充直接依赖。超过两个互相独立、可单独生效的源记录文件时，提示要求本次只选一至两个写目标，不强拆耦合修改。仍严格校验原始响应，不自动裁剪或拆批，不保证其余目标会被处理。提示不会扩大读取范围、增加工具预算或自动核验源记录。生产请求不启动 Playwright。
+Vue 单审查和多角色审查提示要求沿可见源码推演筛选前后与重置后的列表，区分用户明确要求的源数据修改与展示变化。若用户要求按源记录展示或筛选，审查提示要求检查消费端常量覆盖并给出可见错项，保留明确统一展示的例外。源值正确时托管提示优先修复错误覆盖。声明 writeFiles 的托管修复在对应问题中优先考虑允许范围内的源文件。选择提示明确写目标也计入一至四个读取路径，按需补充直接依赖。超过两个互相独立、可单独生效的源记录文件时，提示要求本次只选一至两个写目标，不强拆耦合修改。仍严格校验原始响应，不自动裁剪或拆批，不保证其余目标会被处理。提示不会扩大读取范围、增加工具预算或自动核验源记录。生产请求不启动 Playwright。
 
 在本目录使用 Python 3.12、uv 和本机 Node.js。首次执行 `uv sync --frozen` 安装锁定的开发工具。
 Pyright basic 和 Ruff 默认只检查 `pyproject.toml` 列出的五个模块（Vue 工具循环、可见读取、上下文、子图及其状态定义）。

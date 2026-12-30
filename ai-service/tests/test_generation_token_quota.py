@@ -95,8 +95,10 @@ async def test_generation_quota_can_be_explicitly_overridden(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_vue_single_review_quota_isolated_and_reused_on_format_retry(monkeypatch):
-    model = quota_model(monkeypatch, vue_review_max_tokens=16384, vue_review_response_format="json_object")
+@pytest.mark.parametrize("thinking", ["default", "disabled"])
+async def test_vue_single_review_quota_isolated_and_reused_on_format_retry(monkeypatch, thinking):
+    model = quota_model(monkeypatch, vue_review_max_tokens=16384, vue_review_response_format="json_object",
+                        vue_review_thinking=thinking)
     client = model._client
     send = client.ainvoke
 
@@ -106,7 +108,10 @@ async def test_vue_single_review_quota_isolated_and_reused_on_format_retry(monke
 
     client.ainvoke = respond
     await model.review("同一快照", {"codeGenType": "VUE_PROJECT"})
-    assert client.requests == [{"max_tokens": 16384, "response_format": {"type": "json_object"}}] * 2
+    expected = {"max_tokens": 16384, "response_format": {"type": "json_object"}}
+    if thinking == "disabled":
+        expected["extra_body"] = {"thinking": {"type": "disabled"}}
+    assert client.requests == [expected] * 2
     await model.review("静态页面", {"codeGenType": "HTML"})
     assert client.requests[-1] == {}
     assert client.options["max_tokens"] == 8192

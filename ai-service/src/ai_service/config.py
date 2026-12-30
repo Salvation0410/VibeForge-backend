@@ -123,6 +123,7 @@ class Settings(BaseSettings):
     rag_answer_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     # 未指定时单审查继承普通输出额度，不随生成额度变化。
     vue_review_max_tokens: int | None = Field(default=None, ge=1)
+    vue_review_thinking: Literal["default", "disabled"] = "default"
     vue_review_response_format: Literal["text", "json_object"] = "text"
     vue_review_format_retry: bool = True
     # 客服回答独立选择供应商 JSON 对象约束。
