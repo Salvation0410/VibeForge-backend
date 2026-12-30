@@ -249,6 +249,43 @@ async def test_parent_still_rebuilds_reviews_and_has_unique_terminal(settings):
     assert "managed_patch" not in str([e.model_dump() for e in events])
 
 
+async def test_partial_source_repair_rebuilds_before_selecting_remaining_files(settings):
+    import json
+
+    from ai_service.models.single_quality_review import SingleReviewResult
+
+    paths = [f"src/branches/b{i:02}.js" for i in range(1, 5)]
+    gateway = ManagedGateway()
+    gateway.sources = {p: f"export default {{stock: {i}, active: true}}" for i, p in enumerate(paths)}
+    snapshots = []
+
+    class BranchModel(ManagedModel):
+        async def review(self, artifact, context):
+            # 依据本轮审查实际收到的源码判定，避免预排 PASS 掩盖快照过期或漏写。
+            sources = {item["path"]: item["content"] for item in json.loads(artifact)["files"]}
+            pending = [p for p in paths if sources[p].endswith("active: true}")]
+            snapshots.append(pending)
+            self.read_files = pending[:2]
+            if pending:
+                return SingleReviewResult(verdict="REPAIR", issues=[dict(ISSUE, evidence="、".join(pending))])
+            return True
+
+        async def repair_patch(self, context):
+            if context["repairPatch"]["stage"] == "select":
+                return await super().repair_patch(context)
+            return ModelTurn("", repair_patch={"patches": [
+                {"path": p, "old": "active: true", "new": "active: false"} for p in self.read_files
+            ]})
+
+    events = await make_workflow(settings, BranchModel(), MemoryCheckpoint(), gateway).run(request_for("VUE_PROJECT"))
+    assert snapshots == [paths, paths[2:], []]
+    assert [c["name"] for c in gateway.calls if c["name"] in {"project_build", "file_modify"}] == [
+        "project_build", "file_modify", "file_modify", "project_build", "file_modify", "file_modify", "project_build",
+    ]
+    assert gateway.sources == {p: f"export default {{stock: {i}, active: false}}" for i, p in enumerate(paths)}
+    assert events[-1].type == "completed"
+
+
 async def test_adapter_pins_complete_workset_and_uses_strict_separate_prompt():
     import json
     from test_openai_compatible import model_with_response

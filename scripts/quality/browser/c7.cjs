@@ -49,6 +49,13 @@ async function classes({page, click, mark, text}) {
   const mine = page.getByRole('link',{name:/我的报名/})
   const count = n => expect(mine).toHaveText(new RegExp('我的报名\\s*'+n+'$'))
   const field = page.getByPlaceholder(/姓名/)
+  // 兼容剩余/总量和单列限额两种展示，逐课核对价格、限额和剩余数。
+  const seats = async (wood, art) => {
+    for (const [course, price, left] of [['木工课',50,wood],['绘画课',80,art]]) {
+      await expect.poll(text).toMatch(new RegExp(course+'(?:单价'+price+'剩余名额'+left+
+        '/2(?![0-9])|'+price+'/人每课限2人，剩余名额'+left+'人)'))
+    }
+  }
   const enroll = async (index, name, valid) => {
     await click(/^报名$/,index)
     await field.fill(name)
@@ -66,7 +73,7 @@ async function classes({page, click, mark, text}) {
   }
   await mark('空白和重复报名')
   await count(0)
-  await expect.poll(text).toMatch(/木工课单价50剩余名额2\/2人.*绘画课单价80剩余名额2\/2人/)
+  await seats(2,2)
   await enroll(0,'  ',false)
   await count(0)
   await enroll(0,' 秦山 ',true)
@@ -77,7 +84,7 @@ async function classes({page, click, mark, text}) {
   await enroll(1,'秦山',true)
   await enroll(0,'苏乔',true)
   await count(3)
-  await expect.poll(text).toMatch(/木工课单价50剩余名额0\/2人.*绘画课单价80剩余名额1\/2人/)
+  await seats(0,1)
   await expect(page.getByRole('button',{name:/满/})).toBeDisabled()
   await mine.click()
   await expect(page).toHaveURL(/#\/.+/)
@@ -97,7 +104,7 @@ async function classes({page, click, mark, text}) {
   await fees(2,130)
   await expect(page.getByText('苏乔',{exact:true})).toHaveCount(0)
   await page.goBack()
-  await expect.poll(text).toContain('木工课单价50剩余名额1/2人')
+  await seats(1,1)
   await enroll(0,'何雨',true)
   await mine.click()
   await fees(3,180)

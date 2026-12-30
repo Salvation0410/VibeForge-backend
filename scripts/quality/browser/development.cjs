@@ -75,8 +75,8 @@ async function branches({ page, mark }) {
   await expect(rows).toHaveCount(4)
   const original = await rows.allInnerTexts()
   for (const [index, stock] of [19,38,4,23].entries()) {
-    expect(original[index]).toContain('第'+(index+1))
-    expect(original[index]).toMatch(new RegExp('库存\\s*'+stock+'(?![0-9])'))
+    // 即使筛选结果为空，也要核对每家店实际展示的状态与库存。
+    expect(original[index].replace(/\s/g,'')).toBe(`第${index+1}分店库存${stock}盘点`)
   }
   await mark('只看营业与恢复')
   await filter.check()

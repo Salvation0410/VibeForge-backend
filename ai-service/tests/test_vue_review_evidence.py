@@ -36,6 +36,7 @@ async def test_source_target_hint_only_for_scoped_patch(scoped):
     model = model_with_response(json.dumps(selection))
     turn = await model.repair_patch({"repairPatch": request, "prompt": "把分店源数据改为停业"})
     assert ("优先选择对应源文件" in model._client.messages[0].content) is scoped
+    assert ("写目标也占读取名额" in model._client.messages[0].content) is scoped
     assert ("不可独立生效的改动不能强拆" in model._client.messages[0].content) is scoped
     assert turn.repair_patch == selection
 
