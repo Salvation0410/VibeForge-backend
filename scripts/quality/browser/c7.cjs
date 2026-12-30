@@ -8,7 +8,7 @@ async function orders({page, click, mark, text}) {
   const check = async (expected, total) => {
     await mark('订单合计'+total)
     await expect.poll(async () => (await rows.allInnerTexts()).map(s => s.replace(/[\s¥￥]/g,''))).toEqual(expected)
-    await expect.poll(text).toMatch(new RegExp('匹配'+expected.length+'笔订单，合计'+total+'(?![0-9])'))
+    await expect.poll(text).toMatch(new RegExp('匹配'+expected.length+'[笔条]订单，合计'+total+'(?![0-9])'))
   }
   await check(all,300)
   await click(/^已付$/)

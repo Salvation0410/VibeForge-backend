@@ -22,6 +22,7 @@ async def test_review_distinguishes_requested_source_edit_from_consumer_override
     system, human = model._client.messages
     assert "仅在消费端覆盖" in system.content
     assert "只要求展示变化" in system.content
+    assert "明确要求统一展示时允许覆盖" in system.content
     assert "切换前、筛选后和重置后" in system.content
     assert json.loads(human.content)["artifact"] == snapshot
 
@@ -37,6 +38,7 @@ async def test_source_target_hint_only_for_scoped_patch(scoped):
     turn = await model.repair_patch({"repairPatch": request, "prompt": "把分店源数据改为停业"})
     assert ("优先选择对应源文件" in model._client.messages[0].content) is scoped
     assert ("写目标也占读取名额" in model._client.messages[0].content) is scoped
+    assert ("优先修复消费端的错误覆盖" in model._client.messages[0].content) is scoped
     assert ("不可独立生效的改动不能强拆" in model._client.messages[0].content) is scoped
     assert turn.repair_patch == selection
 

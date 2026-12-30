@@ -1,4 +1,5 @@
 const { expect } = require('./session.cjs')
+const assert = require('node:assert/strict')
 
 async function basket({ mark, page, click, text }) {
   const add = i => click(/加入|加购/,i)
@@ -85,4 +86,22 @@ async function branches({ page, mark }) {
   await expect(rows).toHaveText(original)
 }
 
-module.exports = { basket, duty, branches }
+// 混合状态让强制覆盖与真实筛选产生不同结果，逐行核对避免只看数量。
+async function mixedBranches({ page, mark }) {
+  const rows = page.getByRole('listitem')
+  const filter = page.getByRole('checkbox', { name: '仅营业' })
+  const all = ['第1分店库存19营业', '第2分店库存38盘点', '第3分店库存4营业', '第4分店库存23盘点']
+  const verify = async expected => {
+    await expect(rows).toHaveCount(expected.length)
+    assert.deepEqual((await rows.allInnerTexts()).map(value => value.replace(/\s/g, '')), expected)
+  }
+  await mark('混合营业状态')
+  await verify(all)
+  await mark('只看第一和第三分店')
+  await filter.check()
+  await verify([all[0], all[2]])
+  await filter.uncheck()
+  await verify(all)
+}
+
+module.exports = { basket, duty, branches, mixedBranches }
